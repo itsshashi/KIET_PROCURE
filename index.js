@@ -31,7 +31,8 @@ import generateMAEQuotation from "./mae.js";
 import { query } from "express-validator";
 import { sendNotification } from "./routes/pushNotifications.js";
 import { assign } from "nodemailer/lib/shared/index.js";
-const db_pass = process.env.DB_PASSWORD;
+//const db_pass = process.env.DB_PASSWORD;
+const db_pass = 'KIET@tech123';
 // =============================
 // CONFIG
 // =============================
@@ -60,8 +61,8 @@ const pool = new Pool({
   user: "postgres",
   host: "13.234.3.0",
   database: "mydb",
-  password:process.env.DB_PASSWORD,
-  
+  // password:process.env.DB_PASSWORD,
+  password:'KIET@tech123',
     port: 5432,
 });
 
@@ -94,6 +95,9 @@ await pool.query(`
     ADD COLUMN IF NOT EXISTS payment_date DATE,
     ADD COLUMN IF NOT EXISTS credit_days INTEGER
 `);
+await pool.query(
+  "ALTER TABLE inventory_entries ALTER COLUMN invoice_file TYPE TEXT"
+);
 
 app.use('/qt_uploads', express.static(path.join(__dirname, 'qt_uploads')));
 
@@ -277,7 +281,28 @@ app.get("/api/inventory-invoice/:poNumber", async (req, res) => {
       return res.status(404).json({ error: "Invoice file not found" });
     }
 
-    const invoiceFile = invoiceResult.rows[0].invoice_file;
+    const storedInvoiceFiles = invoiceResult.rows[0].invoice_file;
+    let invoiceFiles;
+    try {
+      const parsedInvoiceFiles = JSON.parse(storedInvoiceFiles);
+      invoiceFiles = Array.isArray(parsedInvoiceFiles)
+        ? parsedInvoiceFiles
+        : [storedInvoiceFiles];
+    } catch {
+      invoiceFiles = [storedInvoiceFiles];
+    }
+
+    const invoiceIndex =
+      req.query.index === undefined ? 0 : Number(req.query.index);
+    if (
+      !Number.isInteger(invoiceIndex) ||
+      invoiceIndex < 0 ||
+      invoiceIndex >= invoiceFiles.length
+    ) {
+      return res.status(404).json({ error: "Invoice file not found" });
+    }
+
+    const invoiceFile = invoiceFiles[invoiceIndex];
     const safeFileName = path.basename(invoiceFile); // prevent traversal attacks
     const filePath = path.join(uploadsDir, safeFileName);
 
@@ -660,24 +685,25 @@ app.get("/api/orders/search/filter", async (req, res) => {
 
     let query = `
             SELECT
-                id,
-                po_number,
-                purchase_order_number as order_id,
-                project_name as project,
-                supplier_name as supplier,
-                supplier_gst,
-                supplier_address,
-                shipping_address,
-                ordered_by as requested_by,
-                date_required,
-                COALESCE(total_amount, 0) as total_amount,
-                status,
-                urgency,
-                notes,
-                quotation_file,
-                created_at
-            FROM purchase_orders
-            WHERE 1=1
+              id,
+              po_number,
+              purchase_order_number as order_id,
+              purchase_order_number,
+              project_name as project,
+              supplier_name as supplier,
+              supplier_gst,
+              supplier_address,
+              shipping_address,
+              ordered_by as requested_by,
+              date_required,
+              COALESCE(total_amount, 0) as total_amount,
+              status,
+              urgency,
+              notes,
+              quotation_file,
+              created_at
+          FROM purchase_orders
+          WHERE 1=1
         `;
 
     let params = [];
@@ -846,7 +872,7 @@ app.get("/api/delivery-challan/:id/items", async (req, res) => {
 });
 
 // POST route to handle inventory form submission from Inventory.ejs
-app.post("/submit-inventory", upload.single("invoice"), async (req, res) => {
+app.post("/submit-inventory", upload.array("invoice"), async (req, res) => {
   // if (!req.session.user) {
   //     return res.status(401).json({ success: false, error: 'Not authenticated' });
   // }
@@ -869,8 +895,13 @@ app.post("/submit-inventory", upload.single("invoice"), async (req, res) => {
         .json({ success: false, error: "Order ID and GRN are required" });
     }
 
-    // Check if invoice file is uploaded
-    const invoiceFile = req.file ? req.file.filename : null;
+    const invoiceFiles = req.files.map((file) => file.filename);
+    if (invoiceFiles.length === 0) {
+      return res
+        .status(400)
+        .json({ success: false, error: "At least one invoice file is required" });
+    }
+    const storedInvoiceFiles = JSON.stringify(invoiceFiles);
 
     // Insert inventory entry into inventory_entries table
     const insertQuery = `
@@ -883,7 +914,7 @@ app.post("/submit-inventory", upload.single("invoice"), async (req, res) => {
     const values = [
       order_id,
       grn,
-      invoiceFile,
+      storedInvoiceFiles,
       supplier_account_number || null,
       supplier_account_name || null,
       supplier_ifsc_code || null,
@@ -914,7 +945,11 @@ app.post("/submit-inventory", upload.single("invoice"), async (req, res) => {
     res.json({
       success: true,
       message: "Inventory entry submitted successfully",
-      entry: rows[0],
+      entry: {
+        ...rows[0],
+        invoice_file: invoiceFiles[0],
+        invoice_files: invoiceFiles,
+      },
     });
   } catch (error) {
     console.error("Error submitting inventory entry:", error);
@@ -2444,6 +2479,66 @@ app.post("/api/security/grns", async (req, res) => {
     res.json({ success: true, grn_number });
   } catch (err) {
     console.error("Error creating GRN:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── Security: Get quantities summary for all orders (total ordered, received, pending) ──
+app.get("/api/security/orders-summary", async (req, res) => {
+  try {
+    const { rows } = await pool.query(`
+      SELECT 
+        po.id as order_id,
+        COALESCE(poi.total_ordered, 0)::int as total_ordered,
+        COALESCE(sgi.total_received, 0)::int as total_received,
+        GREATEST(0, COALESCE(poi.total_ordered, 0) - COALESCE(sgi.total_received, 0))::int as total_pending
+      FROM purchase_orders po
+      LEFT JOIN (
+        SELECT purchase_order_id, SUM(quantity) as total_ordered
+        FROM purchase_order_items
+        GROUP BY purchase_order_id
+      ) poi ON po.id = poi.purchase_order_id
+      LEFT JOIN (
+        SELECT purchase_order_id, SUM(received_qty) as total_received
+        FROM security_grn_items
+        GROUP BY purchase_order_id
+      ) sgi ON po.id = sgi.purchase_order_id
+      WHERE po.status IN ('sent', 'receiving')
+    `);
+    res.json(rows);
+  } catch (err) {
+    console.error("Error fetching security orders summary:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── Security: Get items with received & pending quantities for an order ─────
+app.get("/api/security/order-items/:orderId", async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const { rows } = await pool.query(`
+      SELECT 
+        poi.id,
+        poi.purchase_order_id,
+        poi.part_no,
+        poi.description,
+        poi.unit,
+        poi.quantity as ordered_qty,
+        COALESCE(sgi.total_received, 0)::int as received_qty,
+        GREATEST(0, poi.quantity - COALESCE(sgi.total_received, 0))::int as pending_qty
+      FROM purchase_order_items poi
+      LEFT JOIN (
+        SELECT item_id, SUM(received_qty) as total_received
+        FROM security_grn_items
+        WHERE purchase_order_id = $1
+        GROUP BY item_id
+      ) sgi ON poi.id = sgi.item_id
+      WHERE poi.purchase_order_id = $1
+      ORDER BY poi.id
+    `, [orderId]);
+    res.json(rows);
+  } catch (err) {
+    console.error("Error fetching order items summary:", err);
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -6500,7 +6595,7 @@ app.get("/view-mae-quotation/:param", async (req, res) => {
       company: {
         logo: path.join(process.cwd(), "public/images/page_logo.jpg"),
         name: quotation.companyname || "KIET TECHNOLOGIES PRIVATE LIMITED",
-        email: quotation.clientemail || "N/A",
+        email: quotation.clientemail || "info@kiet.com",
         gst: "29AAFCK6528D1ZG", // Fixed GST as per mae.js
         contact:quotation.clientphone || " ",
         address: quotation.companyaddress || "51/33, Aaryan Techpark, 3rd Cross, Bikasipura Main Rd, Vikram Nagar, Kumaraswamy Layout, Bengaluru - 560111",

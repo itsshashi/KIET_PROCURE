@@ -769,7 +769,9 @@
 
           <div class="form-group" style="margin-bottom:22px">
             <label>Upload Invoice <span class="req">*</span></label>
-            <input type="file" name="invoice" class="form-control" accept=".pdf,.jpg,.png,.jpeg" required>
+            <input type="file" name="invoice" class="form-control" accept=".pdf,.jpg,.png,.jpeg" multiple required>
+            <small style="display:block;margin-top:6px;color:var(--text-3)">Select invoices one at a time or together; repeat to add more.</small>
+            <div id="store-invoice-file-list" aria-live="polite"></div>
           </div>
 
           <div class="form-section-label">Supplier Bank Details</div>
@@ -1751,15 +1753,74 @@ async function generateLGRN() {
 // ──────────────────────────────────────────────────────
 //  STORE / LOCAL FORM SUBMIT
 // ──────────────────────────────────────────────────────
+const storeInvoiceFiles = [];
+
+function renderStoreInvoiceFiles() {
+  const container = document.getElementById('store-invoice-file-list');
+  if (!container) return;
+
+  container.textContent = '';
+  if (!storeInvoiceFiles.length) return;
+
+  const summary = document.createElement('p');
+  summary.textContent = `${storeInvoiceFiles.length} invoice${storeInvoiceFiles.length === 1 ? '' : 's'} selected`;
+  container.appendChild(summary);
+
+  const list = document.createElement('ul');
+  list.style.margin = '0';
+  list.style.paddingLeft = '20px';
+  storeInvoiceFiles.forEach((file, index) => {
+    const item = document.createElement('li');
+    item.style.marginTop = '4px';
+    item.appendChild(document.createTextNode(file.name + ' '));
+
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.className = 'btn btn-secondary';
+    removeButton.textContent = 'Remove';
+    removeButton.addEventListener('click', () => {
+      storeInvoiceFiles.splice(index, 1);
+      renderStoreInvoiceFiles();
+    });
+    item.appendChild(removeButton);
+    list.appendChild(item);
+  });
+  container.appendChild(list);
+}
+
 async function handleFormSubmit(formId, url, successMsg) {
   const form = document.getElementById(formId);
+  if (formId === 'store-form') {
+    const invoiceInput = form.querySelector('input[name="invoice"]');
+    invoiceInput.required = false;
+    invoiceInput.addEventListener('change', () => {
+      storeInvoiceFiles.push(...Array.from(invoiceInput.files));
+      invoiceInput.value = '';
+      renderStoreInvoiceFiles();
+    });
+  }
+
   form.addEventListener('submit', async function(e) {
     e.preventDefault();
+    if (formId === 'store-form' && storeInvoiceFiles.length === 0) {
+      toast('error', 'Required', 'Select at least one invoice.');
+      return;
+    }
+
     try {
-      const res = await fetch(url, { method:'POST', body:new FormData(this) });
+      const formData = new FormData(this);
+      if (formId === 'store-form') {
+        formData.delete('invoice');
+        storeInvoiceFiles.forEach(file => formData.append('invoice', file, file.name));
+      }
+      const res = await fetch(url, { method:'POST', body:formData });
       if (!res.ok) throw new Error();
       toast('success','Success', successMsg);
       this.reset();
+      if (formId === 'store-form') {
+        storeInvoiceFiles.length = 0;
+        renderStoreInvoiceFiles();
+      }
     } catch { toast('error','Failed','Submission failed. Please try again.'); }
   });
 }
