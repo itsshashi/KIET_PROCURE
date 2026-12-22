@@ -437,9 +437,9 @@ app.get("/api/orders", async (req, res) => {
   const referer = "https://kietprocure.com"; // Default to localhost if no referer
 // req.get("referer") 
   // Allow only requests from your domain
-  // if (!referer.startsWith("http://localhost:3000")) {
-  //   return res.status(403).json({ error: "Access denied" });
-  // }
+  if (!referer.startsWith("http://localhost:3000")) {
+    return res.status(403).json({ error: "Access denied" });
+  }
 
   try {
     const { rows } = await pool.query(`
