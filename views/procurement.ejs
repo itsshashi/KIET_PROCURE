@@ -2111,6 +2111,126 @@
   border-radius: 6px;
 }
 
+#raise-order {
+    padding: clamp(20px, 3vw, 36px);
+}
+
+#raise-order .tab-header {
+    margin-bottom: 26px;
+}
+
+#raise-order #orderForm .form-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+    margin-bottom: 4px;
+}
+
+#raise-order #orderForm .form-group {
+    min-width: 0;
+    margin-bottom: 20px;
+}
+
+#raise-order #orderForm .form-group label {
+    margin-bottom: 8px;
+}
+
+#raise-order .payment-detail[hidden] {
+    display: none;
+}
+
+#raise-order .payment-detail {
+    margin-top: 12px;
+}
+
+#raise-order #orderForm .form-control,
+#raise-order #orderForm input:not([type="checkbox"]):not([type="file"]),
+#raise-order #orderForm select,
+#raise-order #orderForm textarea {
+    box-sizing: border-box;
+    min-height: 44px;
+}
+
+#raise-order #orderForm textarea {
+    min-height: 88px;
+}
+
+#raise-order .order-budget-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+#raise-order #orderForm .order-budget-group label {
+    margin: 0;
+}
+
+#raise-order .order-budget-group .btn {
+    flex: 0 0 auto;
+    padding: 10px 16px;
+}
+
+#raise-order #prjBudget {
+    margin-left: auto;
+    font-weight: 700;
+}
+
+#raise-order .checky {
+    flex-wrap: wrap;
+}
+
+#raise-order #phone {
+    flex: 1 1 220px;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+#raise-order .product-table-wrap {
+    overflow-x: auto;
+    margin: 20px 0;
+    border-radius: 12px;
+}
+
+#raise-order .product-table {
+    min-width: 980px;
+    margin: 0;
+}
+
+#raise-order #orderForm > .btn {
+    margin-top: 8px;
+}
+
+@media (max-width: 992px) {
+    #raise-order #orderForm .form-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 576px) {
+    #raise-order {
+        padding: 20px;
+    }
+
+    #raise-order #orderForm .form-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0;
+    }
+
+    #raise-order .order-budget-group {
+        align-items: flex-start;
+    }
+
+    #raise-order #prjBudget {
+        width: 100%;
+        margin-left: 0;
+    }
+
+    #raise-order .checky {
+        gap: 10px;
+        padding: 12px;
+    }
+}
 
 
 
@@ -2616,8 +2736,8 @@ document.addEventListener('DOMContentLoaded', function() {
       <input type="text" class="form-control" id="projectCodeNumber" name="projectCodeNumber" required placeholder="Enter Project Code">
     </div>
    
-<div class="form-group d-flex align-items-center justify-content-start gap-2">
-  <label for="projectBudget" class="mr-2 font-weight-bold">Project Budget:</label>
+<div class="form-group order-budget-group">
+  <label for="projectBudget">Project Budget:</label>
   
   <button id="budget_btn" type="button" class="btn btn-sm btn-primary">
     Know remaining Budget
@@ -2674,6 +2794,26 @@ document.addEventListener('DOMContentLoaded', function() {
     <label for="termsOfPayment">Terms of Payment *</label>
     <input type="text" class="form-control" id="termsOfPayment" name="termsOfPayment" placeholder="e.g., 45 days net" required>
   </div>
+
+  <div class="form-group">
+    <label for="paymentOptions">Payment options *</label>
+    <select class="form-control" id="paymentOptions" name="paymentOptions" required>
+    <option value="">Select Payment Option</option>
+    <option value="advance">Advance</option>
+    <option value="credit">Credit</option>
+    <option value="after dispatch">After Dispatch</option>
+    <option value="before dispatch">Before Dispatch</option>
+    </select>
+    <div class="payment-detail" id="paymentDateGroup" hidden>
+      <label for="paymentDate" id="paymentDateLabel">Payment date</label>
+      <input class="form-control" type="date" id="paymentDate" name="paymentDate">
+    </div>
+    <div class="payment-detail" id="creditDaysGroup" hidden>
+      <label for="creditDays">Credit period (days)</label>
+      <input class="form-control" type="number" id="creditDays" name="creditDays" min="1" step="1" placeholder="Enter credit period">
+    </div>
+  </div>
+
   </div>
     <div class="checky">
       <label for="singleSupplier" style="font-weight: bold;">Single Supplier</label>
@@ -2710,7 +2850,7 @@ document.addEventListener('DOMContentLoaded', function() {
   <button class="btn" type="button" onclick="uploadExcel()" style="margin-top:5px;">Upload Excel</button>
   <span style="color: red; font-size: smaller;">note: header name should match - 1. part number 2. description </span></div>
   <h4>Product Details</h4>
-
+  <div class="product-table-wrap">
   <table class="product-table" id="productTable">
     <thead>
       <tr style="background-color: blue;">
@@ -2754,10 +2894,11 @@ document.addEventListener('DOMContentLoaded', function() {
       </tr>
     </tfoot>
   </table>
+  </div>
 
   <div class="form-group">
     <label for="notes">Additional Notes</label>
-    <textarea class="form-control" id="notes" name="notes" rows="2"></textarea>
+    <textarea class="form-control" id="notes" name="notes" rows="2" required></textarea>
   </div>
 
   <button type="submit" class="btn">
@@ -3191,7 +3332,7 @@ function populateItemTable(items) {
                         </div>
                     </div>
 
-                    <!-- Consignor Information Section -->
+                    <!-- CAonsignor Information Section -->
                     <div class="form-section">
                         <h2 class="section-title">Consignor Information (From)</h2>
                         <div class="form-row">
@@ -3680,7 +3821,7 @@ document.getElementById("deliveryChallanForm").addEventListener("submit", async 
                                 <tbody id="itemsTableBody">
                                     <tr class="item-row">
                                         <td><input type="text" name="itemPartNo[]" placeholder="Part No"></td>
-                                        <td> <textarea class="item-descriptin" 
+                                        <td> <textarea class="item-description" 
               name="itemDescription[]" 
               placeholder="Item or service description" 
               rows="4" 
@@ -4992,7 +5133,7 @@ function getEditedItemsData() {
                     <p>Create professional VK quotations for your clients</p>
                 </div>
                 <div class="form-container">
-                    <form id="vkQuotationForm" method="POST" action="/api/send-vk-quotation-approval" enctype="multipart/form-data">
+                    <form id="vkQuotationForm" method="POST">
                         <!-- Quotation Information Section -->
                         <div class="form-section">
                             <h2 class="section-title">Quotation Information</h2>
@@ -5222,11 +5363,11 @@ function getEditedItemsData() {
                                 </thead>
                                 <tbody>
                                     <% const vkItems = [
-                                        { description: "Standard Housing", cost: 135459.00, qty: 1, value: 135459.52 },
-                                        { description: "Hypertek parts and pins (Wiring class-2)", cost: 17.14, qty: 350, value: 6000.00, hasClass: true },
-                                        { description: "SOK 10150", cost: 10600, qty: 1, value: 10600 },
-                                        { description: "Koaxial-Stift-Radial", cost:4770, qty: 1, value: 4770.00 },
-                                    ]; %>
+    { description: "Basic price Wiring box", cost: 154423.85, qty: 1, value: 154423.85 },
+    { description: "Hypertek parts and pins (Wiring class-2)", cost: 315.34, qty: 350, value: 110369.00, hasClass: true },
+    { description: "SOK CARDS 1050,1072 & 614", cost: 12084.00, qty: 1, value: 12084.00 },
+    { description: "4130189714 Koaxial-Stift-Radiall", cost: 5437.80, qty: 1, value: 5437.80 },
+]; %>
 
                                     <% vkItems.forEach((item, index) => { %>
                                         <tr>
@@ -5248,7 +5389,7 @@ function getEditedItemsData() {
                value="<%= item.description %>" 
                class="item-description-input" 
                id="vk-hypertek-description-input" 
-               placeholder="Enter Hypertek details">
+               placeholder="Enter Hypertek details" readyonly>
     <% 
     } else { 
     %>
@@ -5261,22 +5402,22 @@ function getEditedItemsData() {
                                             <td>
                                                 <% if (item.hasClass) { %>
                                                     <select class="class-select" data-index="<%= index %>">
-                                                        <option value="1" data-cost="280.11">Class 1 - ₹ 280.11</option>
-                                                        <option value="2" data-cost="213.33" selected>Class 2 - ₹ 213.33</option>
-                                                        <option value="3" data-cost="199.02">Class 3 - ₹ 199.02</option>
-                                                        <option value="4" data-cost="190.01">Class 4 - ₹ 190.01</option>
-                                                        <option value="5" data-cost="181.53">Class 5 - ₹ 181.53</option>
-                                                        <option value="6" data-cost="175.17">Class 6 - ₹ 175.17</option>
-                                                        <option value="7" data-cost="164.57">Class 7 - ₹ 164.57</option>
-                                                        <option value="8" data-cost="161.39">Class 8 - ₹ 161.39</option>
-                                                        <option value="9" data-cost="157.15">Class 9 - ₹ 157.15</option>
-                                                        <option value="10" data-cost="157.15">Class 10 - ₹ 157.15</option>
-                                                        <option value="11" data-cost="155.03">Class 11 - ₹ 155.03</option>
-                                                        <option value="12" data-cost="153.00">Class 12 - ₹ 153.00</option>
-                                                    </select>
-                                                    <input type="hidden" name="priceInput[]" value="<%= item.cost.toFixed(2) %>" class="price-input-hidden" data-index="<%= index %>">
+    <option value="1" data-cost="319.33">Class 1 - ₹ 319.33</option>
+    <option value="2" data-cost="315.34" selected>Class 2 - ₹ 243.20</option>
+    <option value="3" data-cost="226.88">Class 3 - ₹ 226.88</option>
+    <option value="4" data-cost="216.61">Class 4 - ₹ 216.61</option>
+    <option value="5" data-cost="206.94">Class 5 - ₹ 206.94</option>
+    <option value="6" data-cost="199.60">Class 6 - ₹ 199.69</option>
+    <option value="7" data-cost="187.61">Class 7 - ₹ 187.61</option>
+    <option value="8" data-cost="183.98">Class 8 - ₹ 183.98</option>  
+    <option value="9" data-cost="181.57">Class 9 - ₹ 181.57</option>                                                  
+    <option value="10" data-cost="179.25">Class 10 - ₹ 179.25</option>                                            
+    <option value="11" data-cost="176.73">Class 11 - ₹ 176.73</option>
+
+</select>
+                                                    <input type="hidden" name="priceInput[]" value="<%= item.cost.toFixed(2) %>" class="price-input-hidden" data-index="<%= index %>" readonly>
                                                 <% } else { %>
-                                                    <div style="display: flex; align-items: center;"><span class="currency-symbol">₹</span><input type="number" step="1" name="priceInput[]" value="<%= item.cost.toFixed(2) %>" class="price-input" data-index="<%= index %>"></div>
+                                                    <div style="display: flex; align-items: center;"><span class="currency-symbol">₹</span><input type="number" step="1" name="priceInput[]" value="<%= item.cost.toFixed(2) %>" class="price-input" data-index="<%= index %>" readonly></div>
                                                 <% } %>
                                             </td>
                                             <td><input id="vk-numb" type="number" step="1" value="<%= item.qty %>" data-cost="<%= item.cost %>" data-index="<%= index %>" class="qty-input" name="qtyInput[]"></td>
@@ -5288,17 +5429,17 @@ function getEditedItemsData() {
                                         <td colspan="3"><strong>Total costs in INR (qty of 1 No.)</strong></td>
                                         <td><span class="currency-symbol">₹</span> <span id="vk-total-costs">15900.00</span></td>
                                     </tr>
-                                    <tr>
-                                        <td><strong>Export packaging charges included</strong></td>
-                                        <td><div style="display: flex; align-items: center;"><span class="currency-symbol">₹</span> <input type="number" step="0.01" value="2650.00" class="price-input" data-index="export" name="priceInput[]"></div></td>
+                                                                       <tr>
+                                        <td><strong>Export Packing Box</strong></td>
+                                        <td><div style="display: flex; align-items: center;"><span class="currency-symbol">₹</span> <input type="number" step="0.01" value="3021.00" class="price-input" data-index="export" name="priceInput[]"></div></td>
                                         <td></td>
-                                        <td><span class="currency-symbol">₹</span> <span class="value-display">2650.00</span></td>
+                                        <td><span class="currency-symbol">₹</span> <span class="value-display">3021.00</span></td>
                                     </tr>
                                     <tr>
-                                        <td>Bigger box setup</td>
-                                        <td><div style="display: flex; align-items: center;"><span class="currency-symbol">₹</span> <input type="number" step="0.01" value="13250.00" class="price-input" data-index="box" name="priceInput[]"></div></td>
+                                        <td>Bigger Box additional mechanical</td>
+                                        <td><div style="display: flex; align-items: center;"><span class="currency-symbol">₹</span> <input type="number" step="0.01" value="15105.00" class="price-input" data-index="box" name="priceInput[]"></div></td>
                                         <td></td>
-                                        <td><span class="currency-symbol">₹</span> <span class="value-display">13250.00</span></td>
+                                        <td><span class="currency-symbol">₹</span> <span class="value-display">15105.00</span></td>
                                     </tr>
                                 </tbody>
                             </table>
@@ -5352,7 +5493,7 @@ function getEditedItemsData() {
                     <script>
 document.getElementById("vkQuotationForm").addEventListener("submit", async function (e) {
   e.preventDefault(); 
-  if (typeof startLoader === 'function') startLoader(); 
+  if (typeof startLoader === 'function') startLoader('sending VK quotation...'); 
 
   const form = this;
   const formData = new FormData(form);
@@ -5376,7 +5517,7 @@ document.getElementById("vkQuotationForm").addEventListener("submit", async func
     }
   } catch (err) {
     console.error('VK Submit Error:', err);
-    alert("Server error ❌");
+    // alert("Server error ❌");
     if (typeof stopLoader === 'function') stopLoader();
   }
 });
@@ -5456,51 +5597,51 @@ let currencySymbol = '₹';
             if (savePvFamilyBtn) savePvFamilyBtn.addEventListener('click', savePvFamily);
 
             // Class prices for different quantities
+                        // 1 Box tier
             const originalPrices = [
-                { class: 1, cost: 280.11 },
-                { class: 2, cost: 213.33 },
-                { class: 3, cost: 199.02 },
-                { class: 4, cost: 190.01 },
-                { class: 5, cost: 181.53 },
-                { class: 6, cost: 175.17 },
-                { class: 7, cost: 164.57 },
-                { class: 8, cost: 161.39 },
-                { class: 9, cost: 157.15 },
-                { class: 10, cost: 157.15 },
-                { class: 11, cost: 155.03 },
-                { class: 12, cost: 153.00 }
+                { class: 1, cost: 319.33 },
+                { class: 2, cost: 243.20 },
+                { class: 3, cost: 226.88 },
+                { class: 4, cost: 216.61 },
+                { class: 5, cost: 206.94 },
+                { class: 6, cost: 199.69 },
+                { class: 7, cost: 187.61 },
+                { class: 8, cost: 183.98 },
+                { class: 9, cost: 181.57 },
+                { class: 10, cost: 179.25 },
+                { class: 11, cost: 176.73 }
+                
             ];
 
+            // 2 - 10 Boxes tier
             const qty2Prices = [
-                { class: 1, cost: 276.62 },
-                { class: 2, cost: 211.14 },
-                { class: 3, cost: 197.12 },
-                { class: 4, cost: 188.28 },
-                { class: 5, cost: 179.97 },
-                { class: 6, cost: 173.73 },
-                { class: 7, cost: 163.34 },
-                { class: 8, cost: 160.22 },
-                { class: 9, cost: 158.14 },
-                { class: 10, cost: 156.06 },
-                { class: 11, cost: 153.99 },
-                { class: 12, cost: 152.00 }
+                { class: 1, cost: 315.35 },
+                { class: 2, cost: 240.70 },
+                { class: 3, cost: 224.72 },
+                { class: 4, cost: 214.60 },
+                { class: 5, cost: 205.17 },
+                { class: 6, cost: 198.05 },
+                { class: 7, cost: 186.21 },
+                { class: 8, cost: 182.65 },
+                { class: 9, cost: 180.28 },
+                { class: 10, cost: 177.91 },
+                { class: 11, cost: 175.55 }
             ];
 
-            const qtyAbove2Prices = [
-                { class: 1, cost: 274.92 },
-                { class: 2, cost: 210.08 },
-                { class: 3, cost: 196.18 },
-                { class: 4, cost: 187.44 },
-                { class: 5, cost: 179.21 },
-                { class: 6, cost: 173.03 },
-                { class: 7, cost: 162.74 },
-                { class: 8, cost: 159.66 },
-                { class: 9, cost: 157.60 },
-                { class: 10, cost: 155.54 },
-                { class: 11, cost: 153.48 },
-                { class: 12, cost: 151.50 }
+            // > 10 Boxes tier
+            const qtyAbove10Prices = [
+                { class: 1, cost: 313.41 },
+                { class: 2, cost: 239.49 },
+                { class: 3, cost: 223.65 },
+                { class: 4, cost: 213.68 },
+                { class: 5, cost: 204.30 },
+                { class: 6, cost: 197.25 },
+                { class: 7, cost: 185.52 },
+                { class: 8, cost: 182.01 },
+                { class: 9, cost: 179.66 },
+                { class: 10, cost: 177.32 },
+                { class: 11, cost: 174.97 }
             ];
-
             function updateValue(input, valueDisplay) {
                 const cost = parseFloat(input.getAttribute('data-cost'));
                 const qty = parseFloat(input.value) || 0;
@@ -5541,7 +5682,7 @@ let currencySymbol = '₹';
                 updateTotalCosts();
             }
 
-            function getClassFromQty(qty) {
+                        function getClassFromQty(qty) {
                 if (qty >= 1 && qty <= 300) return 1;
                 if (qty >= 301 && qty <= 500) return 2;
                 if (qty >= 501 && qty <= 600) return 3;
@@ -5553,9 +5694,8 @@ let currencySymbol = '₹';
                 if (qty >= 1201 && qty <= 1300) return 9;
                 if (qty >= 1301 && qty <= 1400) return 10;
                 if (qty >= 1401 && qty <= 1500) return 11;
-                return 12; // default for > 1500
+                return 11; // default/cap for > 1200 lines
             }
-
             function updateClassOptions() {
                 const classSelect = document.querySelector('#vk .class-select[data-index="1"]');
                 if (!classSelect) return;
@@ -5570,16 +5710,13 @@ let currencySymbol = '₹';
                 console.log('Total PV Qty:', totalPvQty);
 
                 let prices;
-                if (totalPvQty > 2) {
-                    prices = qtyAbove2Prices;
-                    console.log('Using qtyAbove2Prices');
-                } else if (totalPvQty == 2) {
-                    prices = qty2Prices;
-                    console.log('Using qty2Prices');
-                } else {
-                    prices = originalPrices;
-                    console.log('Using originalPrices');
-                }
+               if (totalPvQty > 10) {
+    prices = qtyAbove10Prices;
+} else if (totalPvQty >= 2) {
+    prices = qty2Prices;
+} else {
+    prices = originalPrices;
+}
 
                 // Store current selected value
                 const currentValue = classSelect.value;
@@ -5686,6 +5823,7 @@ let currencySymbol = '₹';
                     updateClassCost(this);
                     updateHypertekDescription();
                     updatePvRates();
+                    updatePvTotal();
                 });
             });
 
@@ -5971,10 +6109,10 @@ let currencySymbol = '₹';
             });
 
             // VK Form submission
-            document.getElementById('vkQuotationForm').addEventListener('submit', function(e) {
-                // Show loading screen
-                document.getElementById('loadingOverlay').style.display = 'flex';
-            });
+            // document.getElementById('vkQuotationForm').addEventListener('submit', function(e) {
+            //     // Show loading screen
+            //     document.getElementById('loadingOverlay').style.display = 'flex';
+            // });
 
         }
 
@@ -6090,7 +6228,6 @@ let currencySymbol = '₹';
     const totalCosts = parseFloat(totalCostsEl?.textContent || '0') || 0;
 
     const exportInput = document.querySelector('.price-input[data-index="export"]');
-
     const boxInput = document.querySelector('.price-input[data-index="box"]');
 
     const exportValue = parseFloat(
@@ -6101,65 +6238,56 @@ let currencySymbol = '₹';
         boxInput?.closest('tr')?.querySelector('.value-display')?.textContent || '0'
     ) || 0;
 
-    const totalRate = totalCosts + exportValue + boxValue;
-// Calculate total PV qty
-    const pvQtyInputs = document.querySelectorAll('.pv-adaptor-qty-input');
-    let totalPvQty = 0;
+    const unitRate = totalCosts + exportValue + boxValue;
 
+    const pvQtyInputs = document.querySelectorAll('#vk .pv-adaptor-qty-input');
+    let totalPvQty = 0;
     pvQtyInputs.forEach(input => {
         totalPvQty += parseFloat(input.value) || 0;
     });
 
     if (totalPvQty === 0) return;
 
-    const unitRate = totalRate;
-
-    document.querySelectorAll('.pv-rate-input').forEach(input => {
-        input.value = unitRate.toFixed(2);
-
-        const row = input.closest('tr');
-        if (!row) return;
-
+    // Update each row's rate and value display — NO recursive calls here
+    document.querySelectorAll('#vk .pv-row').forEach(row => {
+        const rateInput = row.querySelector('.pv-rate-input');
         const qtyInput = row.querySelector('.pv-adaptor-qty-input');
         const valueDisplay = row.querySelector('.pv-value-display');
-        updatePvRates();
 
-        if (qtyInput && valueDisplay) {
-            updatePvValue(qtyInput, input, valueDisplay);
-        }
+        if (!rateInput || !qtyInput || !valueDisplay) return;
+
+        rateInput.value = unitRate.toFixed(2);
+
+        const qty = parseFloat(qtyInput.value) || 0;
+        const value = qty * unitRate;
+        valueDisplay.textContent = value.toFixed(2);
     });
+
+    // Update grand total once after all rows are updated
+    updatePvTotal();
 }
 
+function updatePvValue(qtyInput, rateInput, valueDisplay) {
+    const qty = parseFloat(qtyInput.value) || 0;
+    const rate = parseFloat(rateInput.value) || 0;
+    const value = qty * rate;
+    valueDisplay.textContent = value.toFixed(2);
+    // No recursive calls — just update the total
+    updatePvTotal();
+}
 
-        function updatePvValue(qtyInput, rateInput, valueDisplay) {
-            const qty = parseFloat(qtyInput.value) || 0;
-            const rate = parseFloat(rateInput.value) || 0;
-            const value = qty * rate;
-            valueDisplay.textContent = value.toFixed(2);
-            console.log('Updated PV Value:', value.toFixed(2), 'for Qty:', qty, 'Rate:', rate);
-            updatePvTotal();
-            updatePvRates();
-            
-
-            
-
-            
-        }
-
-        function updatePvTotal() {
-            const pvValueDisplays = document.querySelectorAll('#vk .pv-value-display');
-            let total = 0;
-            pvValueDisplays.forEach(display => {
-                total += parseFloat(display.textContent) || 0;
-            });
-            const pvTotalAmount = document.getElementById('vk-pv-total-amount');
-            if (pvTotalAmount) {
-                pvTotalAmount.textContent = total.toFixed(2);
-            }
-            updatePvRates()
-        
-
-        }
+function updatePvTotal() {
+    const pvValueDisplays = document.querySelectorAll('#vk .pv-value-display');
+    let total = 0;
+    pvValueDisplays.forEach(display => {
+        total += parseFloat(display.textContent) || 0;
+    });
+    const pvTotalAmount = document.getElementById('vk-pv-total-amount');
+    if (pvTotalAmount) {
+        pvTotalAmount.textContent = total.toFixed(2);
+    }
+    // No call to updatePvRates() here — that was the circular dependency
+}
 
         function addPvRow() {
             const vkPvTableBody = document.getElementById('vkPvTableBody');
@@ -7435,7 +7563,7 @@ async function loadAssignedProjects() {
         <p><b>Assigned On:</b> ${p.assigned_on ? new Date(p.assigned_on).toLocaleDateString() : '-'}</p>
         <p><b>Budget:</b> ₹${Number(p.budget || 0).toLocaleString()}</p>
         <p><b>Quantity:</b> ${p.quantity}</p>
-        <p><b>Remaining:</b> ₹${Number(p.remaining_cost|| 0).toLocaleString()}</p>
+        <p><b>Remaining:</b> ₹${Number(p.remaining_budget|| 0).toLocaleString()}</p>
         <p><b>Target date:</b> ${p.target_date ? new Date(p.target_date).toLocaleDateString() : "Not set"}</p>
         <p><span class="status ${p.delivery_status?.toLowerCase() || ''}"> delivery_status: ${p.delivery_status || '-'}</span></p>
         <span class="status-text"> Project: ${p.project_status || "Not Completed"}</span>
@@ -7814,6 +7942,39 @@ function closeProcessModal() {
 
         // Initialize the application
         document.addEventListener('DOMContentLoaded', function() {
+            const paymentOptions = document.getElementById('paymentOptions');
+            const paymentDateGroup = document.getElementById('paymentDateGroup');
+            const paymentDate = document.getElementById('paymentDate');
+            const paymentDateLabel = document.getElementById('paymentDateLabel');
+            const creditDaysGroup = document.getElementById('creditDaysGroup');
+            const creditDays = document.getElementById('creditDays');
+
+            function updatePaymentDetails() {
+                const selectedOption = paymentOptions.value;
+                const dateLabels = {
+                    advance: 'Advance Payment Date',
+                    'after dispatch': 'After Dispatch Date',
+                    'before dispatch': 'Before Dispatch Date'
+                };
+                const showDate = Object.prototype.hasOwnProperty.call(dateLabels, selectedOption);
+                const showCreditDays = selectedOption === 'credit';
+
+                paymentDateGroup.hidden = !showDate;
+                paymentDate.required = showDate;
+                paymentDateLabel.textContent = showDate ? dateLabels[selectedOption] : 'Payment date';
+                if (!showDate) paymentDate.value = '';
+
+                creditDaysGroup.hidden = !showCreditDays;
+                creditDays.required = showCreditDays;
+                if (!showCreditDays) creditDays.value = '';
+            }
+
+            paymentOptions.addEventListener('change', updatePaymentDetails);
+            document.getElementById('orderForm').addEventListener('reset', function() {
+                setTimeout(updatePaymentDetails, 0);
+            });
+            updatePaymentDetails();
+
             // Set current date as default for date requested
             const today = new Date().toISOString().split('T')[0];
             document.getElementById('dateRequired').value = today;
@@ -8538,7 +8699,7 @@ ${order.status?.toLowerCase() === "pending"
                 return;
             }
             
-
+// addition of checkbox from 7614 7615
             approvedQuotations.forEach(quotation => {
                 console.log("Rendering approved quotation:", quotation);
                 const card = document.createElement('div');
@@ -9086,66 +9247,66 @@ ${order.status?.toLowerCase() === "pending"
         });
 
         // VK Send Approval Request button functionality
-        const vkRaiseRequestBtn = document.getElementById('raiseRequest');
-        vkRaiseRequestBtn.addEventListener('click', async function() {
-            const form = document.getElementById('quotationForm');
-            const formData = new FormData(form);
+        // const vkRaiseRequestBtn = document.getElementById('raiseRequest');
+        // vkRaiseRequestBtn.addEventListener('click', async function() {
+        //     const form = document.getElementById('quotationForm');
+        //     const formData = new FormData(form);
 
-            // Collect VK specific data
-            const pvAdaptors = [];
-            document.querySelectorAll('#pvTableBody tr').forEach(row => {
-                const adaptor = {
-                    qty: parseFloat(row.querySelector('input[name="pvQty[]"]').value) || 0,
-                    familyName: row.querySelector('textarea[name="pvFamilyName[]"]').value,
-                    revNo: row.querySelector('input[name="pvRevNo[]"]').value,
-                    coaxialPin: row.querySelector('input[name="pvCoaxialPin[]"]').value,
-                    sokCard: row.querySelector('input[name="pvSokCard[]"]').value,
-                    sokQty: parseFloat(row.querySelector('input[name="pvSokQty[]"]').value) || 0,
-                    rate: parseFloat(row.querySelector('input[name="pvRate[]"]').value) || 0
-                };
-                pvAdaptors.push(adaptor);
-            });
+        //     // Collect VK specific data
+        //     const pvAdaptors = [];
+        //     document.querySelectorAll('#pvTableBody tr').forEach(row => {
+        //         const adaptor = {
+        //             qty: parseFloat(row.querySelector('input[name="pvQty[]"]').value) || 0,
+        //             familyName: row.querySelector('textarea[name="pvFamilyName[]"]').value,
+        //             revNo: row.querySelector('input[name="pvRevNo[]"]').value,
+        //             coaxialPin: row.querySelector('input[name="pvCoaxialPin[]"]').value,
+        //             sokCard: row.querySelector('input[name="pvSokCard[]"]').value,
+        //             sokQty: parseFloat(row.querySelector('input[name="pvSokQty[]"]').value) || 0,
+        //             rate: parseFloat(row.querySelector('input[name="pvRate[]"]').value) || 0
+        //         };
+        //         pvAdaptors.push(adaptor);
+        //     });
 
-            const kietCosts = [];
-                document.querySelectorAll('#vk .kiet-table tbody tr').forEach((row, index) => {
-                    if (index < 4) { // First 4 rows are the main items
-                        const description = row.querySelector('td:first-child').textContent.trim();
-                        const cost = parseFloat(row.querySelector('input[name="priceInput[]"]').value) || 0;
-                        const qty = parseFloat(row.querySelector('input[name="qtyInput[]"]').value) || 0;
-                        const totalValue = cost * qty;
+        //     const kietCosts = [];
+        //         document.querySelectorAll('#vk .kiet-table tbody tr').forEach((row, index) => {
+        //             if (index < 4) { // First 4 rows are the main items
+        //                 const description = row.querySelector('td:first-child').textContent.trim();
+        //                 const cost = parseFloat(row.querySelector('input[name="priceInput[]"]').value) || 0;
+        //                 const qty = parseFloat(row.querySelector('input[name="qtyInput[]"]').value) || 0;
+        //                 const totalValue = cost * qty;
 
-                        kietCosts.push({
-                            description: description,
-                            cost: cost,
-                            qty: qty,
-                            totalValue: totalValue
-                        });
-                    }
-                });
+        //                 kietCosts.push({
+        //                     description: description,
+        //                     cost: cost,
+        //                     qty: qty,
+        //                     totalValue: totalValue
+        //                 });
+        //             }
+        //         });
 
-            formData.append('pvAdaptors', JSON.stringify(pvAdaptors));
-            formData.append('kietCosts', JSON.stringify(kietCosts));
-            formData.append('status', 'pending');
+        //     formData.append('pvAdaptors', JSON.stringify(pvAdaptors));
+        //     formData.append('kietCosts', JSON.stringify(kietCosts));
+        //     formData.append('status', 'pending');
 
-            try {
-                const response = await fetch('/api/send-vk-quotation-approval', {
-                    method: 'POST',
-                    body: formData
-                });
+        //     try {
+        //         const response = await fetch('/api/send-vk-quotation-approval', {
+        //             method: 'POST',
+        //             body: formData
+        //         });
 
-                if (response.ok) {
-                    const result = await response.json();
-                    alert('VK quotation approval request sent successfully! MD will review your quotation.');
-                    // Reset form or redirect as needed
-                } else {
-                    const error = await response.json();
-                    alert('Error sending VK approval request: ' + (error.message || 'Unknown error'));
-                }
-            } catch (error) {
-                console.error('Error sending VK approval request:', error);
-                alert('Error sending VK approval request. Please try again.');
-            }
-        });
+        //         if (response.ok) {
+        //             const result = await response.json();
+        //             alert('VK quotation approval request sent successfully! MD will review your quotation.');
+        //             // Reset form or redirect as needed
+        //         } else {
+        //             const error = await response.json();
+        //             alert('Error sending VK approval request: ' + (error.message || 'Unknown error'));
+        //         }
+        //     } catch (error) {
+        //         console.error('Error sending VK approval request:', error);
+        //         alert('Error sending VK approval request. Please try again.');
+        //     }
+        // });
 
         // Save Quotation button functionality
         const saveQuotationBtn = document.getElementById('saveQuotation');
@@ -9193,10 +9354,10 @@ ${order.status?.toLowerCase() === "pending"
         });
 
         // Form submission with loading screen
-        document.getElementById('vkQuotationForm').addEventListener('submit', function(e) {
-            // Show loading screen
-            document.getElementById('loadingOverlay').style.display = 'flex';
-        });
+        // document.getElementById('vkQuotationForm').addEventListener('submit', function(e) {
+        //     // Show loading screen
+        //     document.getElementById('loadingOverlay').style.display = 'flex';
+        // });
 
 // MAE Form JavaScript - SAFE VERSION
         document.addEventListener('DOMContentLoaded', function() {
@@ -9884,7 +10045,19 @@ document.addEventListener('DOMContentLoaded', function() {
                 newRow.className = 'item-row';
                 newRow.innerHTML = `
                     <td><input type="text" name="itemPartNo[]" placeholder="Part No"></td>
-                    <td><input type="text" class="item-description" name="itemDescription[]" placeholder="Item or service description" required></td>
+                    <td> <textarea class="item-description" 
+              name="itemDescription[]" 
+              placeholder="Item or service description" 
+              rows="4" 
+              style="
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    font-size: 16px;
+    transition: border 0.3s;
+    resize: vertical;
+"></textarea></td>
                     <td><input type="text" name="itemHSN[]" placeholder="HSN Code"></td>
                     <td><input type="number" step="0.01" name="itemQuantity[]" placeholder="Qty" required></td>
                     <td><input type="text" name="itemUnit[]" placeholder="Unit" value="Nos"></td>
@@ -9949,7 +10122,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 // Open popup when clicking item description input
 document.addEventListener("click", function(event) {
-    if (event.target.classList.contains("item-descriptin")) {
+    if (event.target.classList.contains("item-description")) {
         activeInput = event.target;
         openPopup();
     }
@@ -10525,4 +10698,3 @@ async function saveRevisedQuotation() {
 </script>
 </body>
 </html>
-
