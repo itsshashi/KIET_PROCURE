@@ -437,7 +437,7 @@ app.get("/api/orders", async (req, res) => {
   const referer = "https://kietprocure.com"; // Default to localhost if no referer
 // req.get("referer") 
   // Allow only requests from your domain
-  if (!referer.startsWith("http://localhost:3000")) {
+  if (!referer.startsWith("https://kietprocure.com")) {
     return res.status(403).json({ error: "Access denied" });
   }
 
