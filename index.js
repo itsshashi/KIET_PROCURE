@@ -3,11 +3,8 @@ import generatePurchaseOrder from "./print.js"; // adjust path if needed
 import sharp from "sharp";
 
 import XLSX from "xlsx";
-// import '@tensorflow/tfjs-node';
-
 
 import generateDeliveryChallan from "./dc.js";
-import { loadModels, getDescriptor, distance } from "./face.js";
 import fetch from "node-fetch";
 
 import dotenv from "dotenv";
@@ -30,6 +27,7 @@ import generateVKQuotation from "./vk.js";
 import generateMAEQuotation from "./mae.js";
 import { query } from "express-validator";
 import { sendNotification } from "./routes/pushNotifications.js";
+import initInventoryExtended from "./inventoryExtended.js";
 import { assign } from "nodemailer/lib/shared/index.js";
 //const db_pass = process.env.DB_PASSWORD;
 const db_pass = 'KIET@tech123';
@@ -55,15 +53,13 @@ const qtUploadsDir = path.join(__dirname, "qt_uploads");
 if (!fs.existsSync(qtUploadsDir)) {
   fs.mkdirSync(qtUploadsDir, { recursive: true });
 }
-await loadModels();
-console.log("✅ Face models loaded");
 const pool = new Pool({
   user: "postgres",
   host: "13.234.3.0",
   database: "mydb",
   // password:process.env.DB_PASSWORD,
   password:'KIET@tech123',
-    port: 5432,
+  port: 5432,
 });
 
 // =============================
@@ -325,6 +321,67 @@ app.get("/api/inventory-invoice/:poNumber", async (req, res) => {
   }
 });
 
+//excel uplode
+app.post("/upload-excel", upload.single("excelFile"), (req, res) => {
+  try {
+
+    if (!req.file) {
+      return res.json({ success: false, message: "No file uploaded" });
+    }
+
+    const workbook = XLSX.readFile(req.file.path);
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    const data = XLSX.utils.sheet_to_json(sheet);
+
+    console.log("Detected headers:", Object.keys(data[0]));
+
+    if (data.length === 0) {
+      return res.json({ success: false, message: "Excel file is empty" });
+    }
+
+    // Get headers
+    const headers = Object.keys(data[0]);
+
+    // Create lowercase header map
+    const headerMap = {};
+    headers.forEach(h => {
+      headerMap[h.toLowerCase().trim()] = h;
+    });
+
+    console.log("Detected headers:", headerMap);
+
+    // Find matching columns (case-insensitive)
+    const partNumberKey = headerMap["part number"];
+    const descriptionKey = headerMap["description"];
+    console.log("Mapped Part Number Key:", partNumberKey, "Mapped Description Key:", descriptionKey);
+
+    if (!partNumberKey || !descriptionKey) {
+      return res.json({
+        success: false,
+        message: "Excel must contain Part Number and Description columns"
+      });
+    }
+
+    const items = data
+      .map(row => ({
+        partNo: row[partNumberKey],
+        description: row[descriptionKey]
+      }))
+      .filter(item =>
+        item.partNo || item.description
+      );
+
+    res.json({ success: true, items });
+
+  } catch (err) {
+    console.error("Excel Upload Error:", err);
+    res.json({ success: false, message: err.message });
+  }
+
+});
+
+
+
 // API route to generate GRN number
 app.post("/api/generate-grn", async (req, res) => {
   try {
@@ -393,9 +450,9 @@ app.post("/api/generate-grn-local", async (req, res) => {
     const grnResult = await pool.query(
       "SELECT generate_grn() AS grn_number")
 
-    
-    const grn=grnResult.rows[0].grn_number;
-    
+
+    const grn = grnResult.rows[0].grn_number;
+
 
     res.json({ grn });
   } catch (err) {
@@ -551,11 +608,12 @@ app.get("/api/orders/:id/items", async (req, res) => {
       `
             SELECT
                 id,
-                part_no as partNo,
+                part_no as "partNo",
                 description,
-                hsn_code as hsnCode,
+                hsn_code as "hsnCode",
                 quantity,
-                unit_price as unitPrice,
+                COALESCE(received_quantity, 0) as "receivedQuantity",
+                unit_price as "unitPrice",
                 gst,
                 discount,
                 unit
@@ -702,6 +760,7 @@ app.get("/api/orders/search/filter", async (req, res) => {
               urgency,
               notes,
               quotation_file,
+              terms_of_payment as payment_terms,
               created_at
           FROM purchase_orders
           WHERE 1=1
@@ -723,9 +782,12 @@ app.get("/api/orders/search/filter", async (req, res) => {
     }
 
     if (status && status !== "All Statuses") {
-      paramCount++;
-      query += ` AND status = $${paramCount}`;
-      params.push(status.toLowerCase());
+      const statusList = status.split(',').map(s => s.trim().toLowerCase());
+      if (statusList.length > 0) {
+        paramCount++;
+        query += ` AND status = ANY($${paramCount})`;
+        params.push(statusList);
+      }
     }
 
     if (dateFrom) {
@@ -921,7 +983,7 @@ app.post("/submit-inventory", upload.array("invoice"), async (req, res) => {
       supplier_ifsc_code || null,
       amount ? parseFloat(amount) : null,
       shift_code || null,
-      req.session.user.email,
+      req.session.user ? req.session.user.email : "Unknown",
     ];
 
     const { rows } = await pool.query(insertQuery, values);
@@ -991,7 +1053,7 @@ app.post("/submit", async (req, res) => {
       "SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM($1)) and role=$2",
       [email, role]
     );
-    
+
 
     if (!result.rows.length)
       return res.render("index.ejs", { message: "Invalid email or password" });
@@ -1267,6 +1329,10 @@ app.post("/order_raise", safeUpload, async (req, res) => {
     //   [newRemaining, projectCodeNumber]
     // );
 
+    await pool.query(
+      "UPDATE project_info SET remaining_budget = $1 WHERE project_code = $2",
+      [newRemaining, projectCodeNumber]
+    );
     await pool.query("COMMIT");
     console.log("✔ DB Transaction committed. New remaining budget:", newRemaining);
 
@@ -1274,7 +1340,7 @@ app.post("/order_raise", safeUpload, async (req, res) => {
 
   } catch (err) {
     console.error("❌ ERROR:", err);
-    await pool.query("ROLLBACK").catch(() => {});
+    await pool.query("ROLLBACK").catch(() => { });
     return res.status(500).json({
       success: false,
       error: "Failed to raise purchase order",
@@ -1994,8 +2060,8 @@ app.put("/api/orders/:id/purchase", async (req, res) => {
       from: "No-reply@kietsindia.com",
       to: "chandrashekaraiah.r@kietsindia.com",
       subject: `Action Required: Final Approval Needed for Order ${rows[0].purchase_order_number}`,
-   
-  html: `
+
+      html: `
    
      
     <div style="font-family: Arial, sans-serif; background: #f5f7fa; padding: 10px;">
@@ -2735,7 +2801,7 @@ app.get("/api/orders/:id/pdf", async (req, res) => {
         plant: "Aaryan Tech Park", // fixed or from DB
         email: order.ordered_by_email || "example@mail.com",
       },
-      currency:order.currency || "INR",
+      currency: order.currency || "INR",
 
       shipTo: order.shipping_address,
       invoiceTo:order.billing_address || `KIET TECHNOLOGIES PVT.LTD, 51/33, Aaryan Techpark, 3rd Cross, Bikasipura Main Rd, Vikram Nagar, Kumaraswamy Layout, Bengaluru - 560078
@@ -2776,7 +2842,7 @@ app.get("/api/orders/:id/pdf", async (req, res) => {
     // 5️⃣ Send PDF as response
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
-    
+
 
     // Wait a bit for PDF generation to complete, then send file
     setTimeout(() => {
@@ -2852,7 +2918,7 @@ app.get("/api/dc/:id/pdf", async (req, res) => {
       },
       reason: dc.reason,
       items: items, // from DB query delivery_challan_items
-      type:dc.dc_type,
+      type: dc.dc_type,
 
       signPath: "public/images/signature.png",
       company: { logo: "public/images/lg.jpg" },
@@ -3177,9 +3243,8 @@ app.post(
 
           // ➕ Add total row (colspan-ready)
           kietCosts.push({
-            description: `Total costs in ${
-              formData.currency || "INR"
-            } (qty of 1 No.)`,
+            description: `Total costs in ${formData.currency || "INR"
+              } (qty of 1 No.)`,
             cost: kietTotal,
             qty: 1,
             totalValue: kietTotal,
@@ -3484,6 +3549,10 @@ app.get("/approved-quotations", async (req, res) => {
         COALESCE(q.total_amount) as totalamount,
         q.status,
         q.created_at,
+        COALESCE(q.po_received, FALSE) as po_received,
+        COALESCE(q.invoiced, FALSE) as invoiced,
+        COALESCE(q.completed, FALSE) as completed,
+        COALESCE(q.note, '') as note,
         'regular' as quotation_type
       FROM quotations q
       LEFT JOIN quotation_items qi ON q.id = qi.quotation_id
@@ -3509,6 +3578,10 @@ app.get("/approved-quotations", async (req, res) => {
         vq.deliveryterms,
         vq.status,
         vq.created_at,
+        COALESCE(vq.po_received, FALSE) as po_received,
+        COALESCE(vq.invoiced, FALSE) as invoiced,
+        COALESCE(vq.completed, FALSE) as completed,
+        COALESCE(vq.note, '') as note,
         'vk' as quotation_type
       FROM vk_quotations vq
       WHERE vq.status = 'approved' AND vq.created_by = $1
@@ -3534,13 +3607,12 @@ app.get("/download-quotation/:param", async (req, res) => {
   try {
     const { param } = req.params;
     console.log("Received param for quotation download:", param);
-    
+
 
     const isNumeric = /^\d+$/.test(param);
 
     const quotationResult = await pool.query(
-      `SELECT * FROM quotations WHERE ${
-        isNumeric ? "id" : "quotation_number"
+      `SELECT * FROM quotations WHERE ${isNumeric ? "id" : "quotation_number"
       } = $1 LIMIT 1`,
       [param]
     );
@@ -3614,18 +3686,17 @@ app.get("/download-quotation/:param", async (req, res) => {
     };
 
     console.log("quotation poData:", poData);
-    
+
 
     // =======================================================
     //  GENERATE PDF
     // =======================================================
-    const fileName = `quotation_${
-      poData.poNumber
-    }_${Date.now()}.pdf`;
+    const fileName = `quotation_${poData.poNumber
+      }_${Date.now()}.pdf`;
     const filePath = path.join(qtUploadsDir, fileName);
 
     console.log("📄 Generating PDF:", filePath);
-    console.log('quotation poData items:',fileName)
+    console.log('quotation poData items:', fileName)
 
     await generateQuotation(poData, filePath);
 
@@ -4539,7 +4610,7 @@ app.put("/api/quotations/:id/reject", async (req, res) => {
           updated_at = CURRENT_TIMESTAMP
       WHERE id = $1
       `,
-      [ quotationId]
+      [quotationId]
     );
 
     await client.query("COMMIT");
@@ -4613,7 +4684,7 @@ app.put("/api/quotations/:id/reject", async (req, res) => {
 
 //       console.log("VK Form data extracted:", req.body);
 
-//       // Parse PV adaptors data (this is the main data for VK quotations)
+      // Parse PV adaptors data (this is the main data for VK quotations)
 //       const {
 //   pvQty = [],
 //   pvFamilyName = [],
@@ -4623,7 +4694,7 @@ app.put("/api/quotations/:id/reject", async (req, res) => {
 //   pvSokQty = [],
 //   pvRate = []
 // } = req.body;
-
+//
 // const pvAdaptors = pvQty.map((_, i) => ({
 //   qty: Number(pvQty[i]),
 //   familyName: pvFamilyName[i],
@@ -4633,28 +4704,28 @@ app.put("/api/quotations/:id/reject", async (req, res) => {
 //   sokQty: pvSokQty[i],
 //   rate: Number(pvRate[i])
 // }));
-
+//
 //  // Extract arrays from request
 // const {
 //   itemDescription = [],
 //   priceInput = [],
 //   qtyInput = []
 // } = req.body;
-
+//
 // // Validation: main items count
 // if (itemDescription.length !== qtyInput.length) {
 //   return res.status(400).json({
 //     error: "KIET cost data mismatch: itemDescription and qtyInput length must match"
 //   });
 // }
-
+//
 // // Validation: priceInput must have enough entries for main + additional costs
 // if (priceInput.length < itemDescription.length + 2) {
 //   return res.status(400).json({
 //     error: "KIET cost data mismatch: priceInput must include additional charges"
 //   });
 // }
-
+//
 // // Build main KIET costs
 // const kietCosts = itemDescription.map((desc, i) => ({
 //   description: desc,
@@ -4662,30 +4733,28 @@ app.put("/api/quotations/:id/reject", async (req, res) => {
 //   qty: Number(qtyInput[i]),
 //   totalValue: Number(priceInput[i]) * Number(qtyInput[i])
 // }));
-
+//
 // // Append additional costs (always last 2 entries in priceInput)
 // kietCosts.push({
 //   description: "Export packaging charges included",
 //   cost: Number(priceInput[priceInput.length - 2]),
 //   qty: 1,
-//   totalValue: Number(priceInput[priceInput.length - 2]),
-//   isSummaryRow: true,
+//   totalValue: Number(priceInput[priceInput.length - 2])
 // });
-
+//
 // kietCosts.push({
 //   description: "Bigger box setup",
 //   cost: Number(priceInput[priceInput.length - 1]),
 //   qty: 1,
-//   totalValue: Number(priceInput[priceInput.length - 1]),
-//   isSummaryRow: true,
+//   totalValue: Number(priceInput[priceInput.length - 1])
 // });
-
+//
 // // Optional: Calculate total KIET cost
 // const totalKietCost = kietCosts.reduce((sum, item) => sum + item.total, 0);
-
+//
 // console.log("KIET Costs data:", kietCosts.length, "items");
 // console.log("Total KIET Cost:", totalKietCost);
-
+//
 // // Now you can insert `kietCosts` into DB along with VK quotation
 // // Example: pool.query('INSERT INTO kiet_costs ...', [JSON.stringify(kietCosts), ...])
 
@@ -4809,24 +4878,24 @@ app.put("/api/quotations/:id/reject", async (req, res) => {
 //         from: "No-reply@kietsindia.com",
 //         to: "chandrashekaraiah.r@gmail.com", // MD email
 //         subject: `VK Quotation Approval Required: ${quotationNumber}`,
-    
+//     
 //              html: `
-   
-     
+//    
+//      
 //     <div style="font-family: Arial, sans-serif; background: #f5f7fa; padding: 10px;">
-
+//
 //   <div style="max-width: 620px; margin: auto; background: #ffffff; padding: 10px 15px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.08); border: 1px solid #e5e7eb;">
-
+//
 //     <p style="font-size: 15px; color: #333; line-height: 1.7;"><strong>Dear MD Sir,</strong></p>
-
+//
 //     <p style="font-size: 15px; color: #444; line-height: 1.5;" >
 //       We wish to notify you that a new quotation has been prepared and is now awaiting your approval.<br>
 //       Please find the summary details below for your reference:
 //     </p>
-
+//
 //     <table cellpadding="10" cellspacing="0" 
 //        style="margin: 18px 0; font-size: 14px; border-collapse: collapse; width: 100%; background: #fafafa; border-radius: 6px; border: 1px solid #ccc;">
-
+//
 //       <tr>
 //         <td style="border-bottom: 1px solid #e6e6e6; width: 40%;"><strong>Quotation Number:</strong></td>
 //         <td style="border-bottom: 1px solid #e6e6e6;">${quotationNumberValue}</td>
@@ -5257,9 +5326,9 @@ app.post(
         to: "chandrashekaraiah.r@kietsindia.com", // MD email
         // to: "shashank@kietsindia.coom", // Shashank email for testing
         subject: `Quotation Approval Required: ${quotationNumber}`,
-       
-              
-  html: `
+
+
+        html: `
    
      
     <div style="font-family: Arial, sans-serif; background: #f5f7fa; padding: 10px;">
@@ -6014,6 +6083,70 @@ app.put("/api/quotations/:id/items", async (req, res) => {
   }
 });
 
+// Update quotation header details (for revise functionality)
+app.put("/api/quotations/:id/update", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const {
+      quotation_date,
+      valid_until,
+      client_name,
+      company_name,
+      client_email,
+      currency,
+      payment_terms,
+      delivery_duration,
+      notes
+    } = req.body;
+
+    const client = await pool.connect();
+
+    // Update quotation details
+    const query = `
+      UPDATE quotations 
+      SET quotation_date = $1,
+          valid_until = $2,
+          client_name = $3,
+          company_name = $4,
+          client_email = $5,
+          currency = $6,
+          payment_terms = $7,
+          delivery_duration = $8,
+          notes = $9,
+          updated_at = NOW()
+      WHERE id = $10
+    `;
+
+    const values = [
+      quotation_date || null,
+      valid_until || null,
+      client_name || '',
+      company_name || '',
+      client_email || '',
+      currency || 'INR',
+      payment_terms || '',
+      delivery_duration || '',
+      notes || '',
+      id
+    ];
+
+    await client.query(query, values);
+    client.release();
+
+    res.json({ 
+      success: true,
+      message: "Quotation updated successfully" 
+    });
+  } catch (error) {
+    console.error("Error updating quotation:", error);
+    res.status(500).json({ 
+      success: false,
+      error: "Failed to update quotation",
+      details: error.message 
+    });
+  }
+});
+
 //custom api for get approved vk quotations\
 app.get("/api/render-vk_quotations", async (req, res) => {
   const client = await pool.connect();
@@ -6583,14 +6716,14 @@ app.get("/view-mae-quotation/:param", async (req, res) => {
       `SELECT * FROM mae_quotations WHERE ${isNumeric ? "id" : "quotationnumber"} = $1 LIMIT 1`,
       [param]
     );
-    
+
 
     if (quotationResult.rows.length === 0) {
       return res.status(404).json({ error: "MAE Quotation not found" });
     }
 
     const quotation = quotationResult.rows[0];
-    console.log('quotation details is down there',quotation);
+    console.log('quotation details is down there', quotation);
 
     const poData = {
       company: {
@@ -6598,7 +6731,7 @@ app.get("/view-mae-quotation/:param", async (req, res) => {
         name: quotation.companyname || "KIET TECHNOLOGIES PRIVATE LIMITED",
         email: quotation.clientemail || "info@kiet.com",
         gst: "29AAFCK6528D1ZG", // Fixed GST as per mae.js
-        contact:quotation.clientphone || " ",
+        contact: quotation.clientphone || " ",
         address: quotation.companyaddress || "51/33, Aaryan Techpark, 3rd Cross, Bikasipura Main Rd, Vikram Nagar, Kumaraswamy Layout, Bengaluru - 560111",
       },
       poNumber: quotation.quotationnumber,
@@ -6611,7 +6744,7 @@ app.get("/view-mae-quotation/:param", async (req, res) => {
       textareaDetails: quotation.textarea_details || "",
       gstterms: quotation.maegstterms || "",
       insurance: quotation.maeinsurance || "",
-      packaging: quotation.maepackaging || "",
+      packaging: quotation.packaging || "",
       machine:quotation.subject||"",
       warranty: quotation.maewarranty || "",
       line: path.join(process.cwd(), "public/images/line.png"),
@@ -6651,10 +6784,10 @@ app.get("/download-mae-quotation/:param", async (req, res) => {
     if (quotationResult.rows.length === 0) {
       return res.status(404).json({ error: "MAE Quotation not found" });
     }
-    
+
 
     const q = quotationResult.rows[0];
-    console.log("hjk",q)
+    console.log("hjk", q)
 
     const poData = {
       company: {
@@ -6678,7 +6811,7 @@ app.get("/download-mae-quotation/:param", async (req, res) => {
       warranty: q.maewarranty || "",
       gstterms: q.maegstterms || "",
       textareaDetails: q.textarea_details || "",
-      packaging:q.maepackaging || " ",
+      packaging: q.maepackaging || " ",
       insurance: q.maeinsurance || "",
       line: path.join(process.cwd(), "public/images/line.png"),
       signPath: path.join(process.cwd(), "public/images/signature.png"),
@@ -6687,29 +6820,16 @@ app.get("/download-mae-quotation/:param", async (req, res) => {
 
     // Save inside qt_uploads without subfolders
     // Remove null, undefined, or empty values
-// let safeNumber = poData.poNumber;
-// safeNumber = safeNumber ? String(safeNumber).trim() : null;
-// safeNumber = safeNumber.slice(0, 20).replace(/[^a-zA-Z0-9.-]/g, "_"); // Keep only safe chars and limit length
-
-// // If null/undefined/empty → use ID or a random short code
-// if (!safeNumber) {
-//   safeNumber = q.id ? `ID-${q.id}` : `AUTO-${Date.now()}`;
-// }
-
 let safeNumber = poData.poNumber;
 safeNumber = safeNumber ? String(safeNumber).trim() : null;
+safeNumber = safeNumber.slice(0, 20).replace(/[^a-zA-Z0-9.-]/g, "_"); // Keep only safe chars and limit length
 
-// ✅ Handle null FIRST, before calling .slice()
+// If null/undefined/empty → use ID or a random short code
 if (!safeNumber) {
   safeNumber = q.id ? `ID-${q.id}` : `AUTO-${Date.now()}`;
 }
 
-// Now safe to call .slice()
-safeNumber = safeNumber.slice(0, 20).replace(/[^a-zA-Z0-9.-]/g, "_");
-
-
-
-const fileName = `mae_quotation_${safeNumber}_${Date.now()}.pdf`;
+    const fileName = `mae_quotation_${safeNumber}_${Date.now()}.pdf`;
 
     const filePath = path.join(qtUploadsDir, fileName);
 
@@ -6888,7 +7008,7 @@ app.post("/preview-vk", upload.none(), async (req, res) => {
 app.post("/preview", upload.none(), async (req, res) => {
   try {
     const formData = req.body || {};
-    console.log("formdatat",formData)
+    console.log("formdatat", formData)
 
     // Prepare data for MAE PDF generation
     const poData = {
@@ -6910,12 +7030,12 @@ app.post("/preview", upload.none(), async (req, res) => {
       textareaDetails: formData.textarea_details || "",
       gstterms: formData.maeGstTerms || "",
       insurance: formData.maeInsurance || "",
-      packaging:formData.maePackaging || " ",
+      packaging: formData.maePackaging || " ",
       machine: formData.subject || "",
       warranty: formData.maeWarranty || "",
       line: path.join(__dirname, "public/images/line.png"),
       signPath: path.join(__dirname, "public/images/signature.png"),
-        maeleadtime: formData.maeleadtime || "",
+      maeleadtime: formData.maeleadtime || "",
     };
 
     const fileName = `mae_preview_${Date.now()}.pdf`;
@@ -6950,7 +7070,7 @@ app.post("/update-vk-quotation_md/:id", upload.none(), async (req, res) => {
        PARSE JSON FROM FORMDATA
     ============================ */
     const pvAdaptors = JSON.parse(req.body.pv_adaptors || "[]");
-    const kietCosts  = JSON.parse(req.body.kiet_costs || "[]");
+    const kietCosts = JSON.parse(req.body.kiet_costs || "[]");
 
     /* ===========================
        CALCULATE TOTALS
@@ -7020,43 +7140,43 @@ app.post("/update-vk-quotation_md/:id", upload.none(), async (req, res) => {
 
 
 
-app.get('/generate_quotation_mae',async(req,res)=>{
-   const client = await pool.connect();
+app.get('/generate_quotation_mae', async (req, res) => {
+  const client = await pool.connect();
   await client.query("BEGIN");
-   const resp=await client.query(`SELECT generate_quotation_number_mae()`)
-   res.json({quotation_number:resp.rows[0].generate_quotation_number_mae})
-   client.release()
+  const resp = await client.query(`SELECT generate_quotation_number_mae()`)
+  res.json({ quotation_number: resp.rows[0].generate_quotation_number_mae })
+  client.release()
 
-  
+
 });
-app.post("/api/sendApproval/mae",upload.none(),async(req,res)=>{
-  const{
-   quotationNumber,
-   quotationDate,
-   validUntil,
-   currency,
-   companyName,
-   companyAddress,
-   clientName,
-   clientEmail,
-   clientPhone,
-   textarea_details,
-   maePaymentTerms,
-   maeGstTerms,
-   maeInsurance,
-   maeWarranty,
-   maePackaging,
-   maeleadtime,
-   
-   subject,
-   createdBy
+app.post("/api/sendApproval/mae", upload.none(), async (req, res) => {
+  const {
+    quotationNumber,
+    quotationDate,
+    validUntil,
+    currency,
+    companyName,
+    companyAddress,
+    clientName,
+    clientEmail,
+    clientPhone,
+    textarea_details,
+    maePaymentTerms,
+    maeGstTerms,
+    maeInsurance,
+    maeWarranty,
+    maePackaging,
+    maeleadtime,
 
-  }=req.body;
+    subject,
+    createdBy
+
+  } = req.body;
   console.log(req.body);
   const client = await pool.connect();
-  try{
-   await client.query("BEGIN");
-   const maeQut=`
+  try {
+    await client.query("BEGIN");
+    const maeQut = `
    INSERT INTO mae_quotations(
    quotationNumber,
    quotationDate,
@@ -7080,57 +7200,57 @@ app.post("/api/sendApproval/mae",upload.none(),async(req,res)=>{
        $5, $6, $7, $8, $9,
        $10, $11, $12, $13,
        $14, $15, $16,$17,$18,$19) RETURNING id`;
-   const maeValues=[
-     quotationNumber,
-   quotationDate,
-   validUntil,
-   currency,
-   companyName,
-   companyAddress,
-   clientName,
-   clientEmail,
-   clientPhone,
-   textarea_details,
-   maePaymentTerms,
-   maeGstTerms,
-   maeInsurance,
-   maeWarranty,
-   "pending",
-   subject,
-   createdBy,
-   maePackaging,
-   maeleadtime,
+    const maeValues = [
+      quotationNumber,
+      quotationDate,
+      validUntil,
+      currency,
+      companyName,
+      companyAddress,
+      clientName,
+      clientEmail,
+      clientPhone,
+      textarea_details,
+      maePaymentTerms,
+      maeGstTerms,
+      maeInsurance,
+      maeWarranty,
+      "pending",
+      subject,
+      createdBy,
+      maePackaging,
+      maeleadtime,
 
-   ];
-   const result=await client.query(maeQut,maeValues);
-   console.log(req.body);
-   await client.query("COMMIT");
+    ];
+    const result = await client.query(maeQut, maeValues);
+    console.log(req.body);
+    await client.query("COMMIT");
 
-     res.status(200).json({
-       success: true,
-       id: result.rows[0].id,
-       message: "Quotation saved successfully",
-     });
-  const transporter = nodemailer.createTransport({
-        host: "smtp.office365.com",
-        port: 587,
-        secure: false,
-        auth: {
-          user: "No-reply@kietsindia.com",
-          pass: process.env.NO_PASSWORD,
-        },
-        tls: {
-          rejectUnauthorized: false,
-        },
-      });
+    res.status(200).json({
+      success: true,
+      id: result.rows[0].id,
+      message: "Quotation saved successfully",
+    });
+    const transporter = nodemailer.createTransport({
+      host: "smtp.office365.com",
+      port: 587,
+      secure: false,
+      auth: {
+        user: "No-reply@kietsindia.com",
+        pass: process.env.NO_PASSWORD,
+      },
+      tls: {
+        rejectUnauthorized: false,
+      },
+    });
 
-      const mailOptions = {
-        from: "No-reply@kietsindia.com",
-        to: "chandrashekaraiah.r@kietsindia.com", // MD email
-        subject: `Quotation Approval Required: ${quotationNumber}`,
-       
-              
-  html: `
+    const mailOptions = {
+      from: "No-reply@kietsindia.com",
+      to: "chandrashekaraiah.r@kietsindia.com", // MD email
+      subject: `Quotation Approval Required: ${quotationNumber}`,
+
+
+      html: `
    
      
     <div style="font-family: Arial, sans-serif; background: #f5f7fa; padding: 10px;">
@@ -7256,37 +7376,37 @@ app.post("/api/sendApproval/mae",upload.none(),async(req,res)=>{
    
     
   `,
-        attachments: [
-          {
-            filename: "lg.jpg",
-            path: "public/images/lg.jpg",
-            cid: "logoImage",
-          },
-        ],
-      };
-      // try {
-      //   const info = await transporter.sendMail(mailOptions);
-      //   console.log("✅ Approval request email sent to MD:", info.response);
-      // } catch (err) {
-      //   console.error("❌ Email failed:", err);
-      // }
+      attachments: [
+        {
+          filename: "lg.jpg",
+          path: "public/images/lg.jpg",
+          cid: "logoImage",
+        },
+      ],
+    };
+    // try {
+    //   const info = await transporter.sendMail(mailOptions);
+    //   console.log("✅ Approval request email sent to MD:", info.response);
+    // } catch (err) {
+    //   console.error("❌ Email failed:", err);
+    // }
 
 
   }
-  catch(error){
+  catch (error) {
     await client.query("ROLLBACK");
-       console.error("Error saving quotation:", error);
-       res.status(500).json({
-         success: false,
-         error: "Failed to save quotation",
-         details: error.message,
-       });
+    console.error("Error saving quotation:", error);
+    res.status(500).json({
+      success: false,
+      error: "Failed to save quotation",
+      details: error.message,
+    });
 
 
   }
-   finally {
-       client.release();
-     }
+  finally {
+    client.release();
+  }
 
 
 });
@@ -7476,8 +7596,8 @@ app.put("/api/mae-quotations/:id", upload.none(), async (req, res) => {
 
 // Get approved MAE quotations
 app.get("/api/mae-quotations/get/approved/:by", async (req, res) => {
-  console.log('lparams',req.params);
-  const user= req.params.by;
+  console.log('lparams', req.params);
+  const user = req.params.by;
   const client = await pool.connect();
 
   try {
@@ -7505,8 +7625,8 @@ app.get("/api/mae-quotations/get/approved/:by", async (req, res) => {
       FROM mae_quotations
       WHERE LOWER(status::text) = 'approved' and created_by= $1
       ORDER BY created_at DESC
-    `,[user]
-);
+    `, [user]
+    );
 
     res.status(200).json(result.rows);
   } catch (error) {
@@ -7592,7 +7712,7 @@ app.post(
         totalPoValuePending,
         currency
       } = req.body;
-      
+
 
       const poFilePath = req.file ? req.file.path : null;
 
@@ -7751,7 +7871,7 @@ app.post("/md/mae_generation", upload.none(), async (req, res) => {
       gstterms: quotation.maegstterms || "",
       insurance: quotation.maeinsurance || "",
       machine: quotation.subject || "",
-      packaging:quotation.maepackaging || "",
+      packaging: quotation.maepackaging || "",
       warranty: quotation.maewarranty || "",
       line: path.join(process.cwd(), "public/images/line.png"),
       signPath: path.join(process.cwd(), "public/images/signature.png"),
@@ -7797,25 +7917,25 @@ app.post("/upload_image", upload.single("image"), (req, res) => {
     return res.status(500).json({ error: "Image upload failed" });
   }
 });
-app.get('/dc_approve',(req,res)=>{
+app.get('/dc_approve', (req, res) => {
   res.render('dc.ejs');
 });
 app.get("/generate-challan-no", async (req, res) => {
-    try {
-        const result = await pool.query("SELECT generate_dc_challan_no() AS challan_no");
-        res.json({ success: true, challan_no: result.rows[0].challan_no });
-    } catch (err) {
-        res.json({ success: false, message: err.message });
-    }
+  try {
+    const result = await pool.query("SELECT generate_dc_challan_no() AS challan_no");
+    res.json({ success: true, challan_no: result.rows[0].challan_no });
+  } catch (err) {
+    res.json({ success: false, message: err.message });
+  }
 });
 app.post("/submit-delivery-challan", async (req, res) => {
-    try {
-        const data = req.body;
-        const requester = data.requesterEmail || Unknown;
+  try {
+    const data = req.body;
+    const requester = req.session.user ? req.session.user.email : null;
 
-        // Insert the challan
-        const result = await pool.query(
-            `INSERT INTO delivery_challan
+    // Insert the challan
+    const result = await pool.query(
+      `INSERT INTO delivery_challan
             (challan_no, challan_date, delivery_date, vehicle_no,
              consignor_name, consignor_gst, consignor_address,
              consignee_name, consignee_gst, consignee_address,
@@ -7826,72 +7946,72 @@ app.post("/submit-delivery-challan", async (req, res) => {
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
                      $14,$15,$16,$17,'pending',$18)
              RETURNING id`,
-            [
-                data.challanNumber,
-                data.challanDate,
-                data.deliveryDate,
-                data.vehicleNumber,
+      [
+        data.challanNumber,
+        data.challanDate,
+        data.deliveryDate,
+        data.vehicleNumber,
 
-                data.consignorName,
-                data.consignorGST,
-                data.consignorAddress,
+        data.consignorName,
+        data.consignorGST,
+        data.consignorAddress,
 
-                data.consigneeName,
-                data.consigneeGST,
-                data.consigneeAddress,
-                data.consigneeContact,
-                data.consigneePhone,
-                data.reason,
+        data.consigneeName,
+        data.consigneeGST,
+        data.consigneeAddress,
+        data.consigneeContact,
+        data.consigneePhone,
+        data.reason,
 
-                data.dcType,
-                data.expiryDate || null,
-                data.escalationStatus || "NORMAL",
+        data.dcType,
+        data.expiryDate || null,
+        data.escalationStatus || "NORMAL",
 
-                data.managerEmail,
-                requester
-            ]
-        );
+        data.managerEmail,
+        requester
+      ]
+    );
 
-        const challan_id = result.rows[0].id;
+    const challan_id = result.rows[0].id;
 
-        // Insert item rows
-        for (let i = 0; i < data.partNo.length; i++) {
-            await pool.query(
-                `INSERT INTO delivery_challan_items 
+    // Insert item rows
+    for (let i = 0; i < data.partNo.length; i++) {
+      await pool.query(
+        `INSERT INTO delivery_challan_items 
                 (challan_id, part_no, description, hsn, quantity, unit, remarks)
                 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-                [
-                    challan_id,
-                    data.partNo[i],
-                    data.description[i],
-                    data.hsn[i],
-                    data.quantity[i],
-                    data.unit[i],
-                    data.remarks[i]
-                ]
-            );
-        }
+        [
+          challan_id,
+          data.partNo[i],
+          data.description[i],
+          data.hsn[i],
+          data.quantity[i],
+          data.unit[i],
+          data.remarks[i]
+        ]
+      );
+    }
 
-        // Send approval email to manager
-        const approvalLink = `https://kietprocure.com/approve-dc/${challan_id}`;
-        const transporter = nodemailer.createTransport({
-        host: "smtp.office365.com",
-        port: 587,
-        secure: false,
-        auth: {
-          user: "No-reply@kietsindia.com",
-          pass: process.env.NO_PASSWORD,
-        },
-        tls: {
-          rejectUnauthorized: false,
-        },
-      });
+    // Send approval email to manager
+    const approvalLink = `https://kietprocure.com/approve-dc/${challan_id}`;
+    const transporter = nodemailer.createTransport({
+      host: "smtp.office365.com",
+      port: 587,
+      secure: false,
+      auth: {
+        user: "No-reply@kietsindia.com",
+        pass: process.env.NO_PASSWORD,
+      },
+      tls: {
+        rejectUnauthorized: false,
+      },
+    });
 
-        await transporter.sendMail({
-  from: "No-reply@kietsindia.com",
-  to: data.managerEmail,
-  subject: "Delivery Challan Approval Required",
-  html: `
+    await transporter.sendMail({
+      from: "No-reply@kietsindia.com",
+      to: data.managerEmail,
+      subject: "Delivery Challan Approval Required",
+      html: `
     <div style="font-family:Arial,sans-serif;">
       <h3>Delivery Challan Approval Required</h3>
       <p><strong>Challan No:</strong> ${data.challanNumber}</p>
@@ -7913,15 +8033,15 @@ app.post("/submit-delivery-challan", async (req, res) => {
       </p>
     </div>
   `
-});
+    });
 
 
-        res.json({ success: true, challan_no: data.challanNumber });
+    res.json({ success: true, challan_no: data.challanNumber });
 
-    } catch (err) {
-        console.error(err);
-        res.json({ success: false, message: err.message });
-    }
+  } catch (err) {
+    console.error(err);
+    res.json({ success: false, message: err.message });
+  }
 });
 app.get("/approve-dc/:id", async (req, res) => {
   try {
@@ -7967,102 +8087,102 @@ app.get("/approve-dc/:id", async (req, res) => {
 
 app.post("/approve-dc/:id/approve@89", async (req, res) => {
   console.log('approve dc has been done');
-      try {
-        const { id } = req.params;
+  try {
+    const { id } = req.params;
 
-        // Update DC status
-        await pool.query(
-            `UPDATE delivery_challan
+    // Update DC status
+    await pool.query(
+      `UPDATE delivery_challan
              SET
                 approval_status='approved',
                 approved_at=NOW(),
                 approved_by=manager_email
              WHERE id=$1`,
-            [id]
-        );
-        const dcResult = await pool.query(
-            "SELECT * FROM delivery_challan WHERE id = $1",
-            [id]
-        );
-        if (dcResult.rows.length === 0) {
-            return res.status(404).send("DC not found");
-        }
-        const dc = dcResult.rows[0];
-        const requesterEmail = dc.requester;
-         if (!requesterEmail) {
-            return res.send(`
+      [id]
+    );
+    const dcResult = await pool.query(
+      "SELECT * FROM delivery_challan WHERE id = $1",
+      [id]
+    );
+    if (dcResult.rows.length === 0) {
+      return res.status(404).send("DC not found");
+    }
+    const dc = dcResult.rows[0];
+    const requesterEmail = dc.requester;
+    if (!requesterEmail) {
+      return res.send(`
                 <h1 style="color:green; font-family:sans-serif;">
                     ✔ Delivery Challan Approved Successfully!
                 </h1>
                 <p>Note: No requester email found to send PDF.</p>
             `);
-        }
-      const itemsResult = await pool.query(
-            "SELECT * FROM delivery_challan_items WHERE challan_id = $1 ORDER BY id",
-            [id]
-        );
-        const items = itemsResult.rows.map((row) => ({
-            part_no: row.part_no,
-            description: row.description,
-            hsn: row.hsn,
-            quantity: row.quantity,
-            unit: row.unit || "pcs",
-            remarks: row.remarks,
-        }));
+    }
+    const itemsResult = await pool.query(
+      "SELECT * FROM delivery_challan_items WHERE challan_id = $1 ORDER BY id",
+      [id]
+    );
+    const items = itemsResult.rows.map((row) => ({
+      part_no: row.part_no,
+      description: row.description,
+      hsn: row.hsn,
+      quantity: row.quantity,
+      unit: row.unit || "pcs",
+      remarks: row.remarks,
+    }));
 
-        // Prepare DC data for PDF
-        const dcData = {
-            challanNo: dc.challan_no,
-            challanDate: new Date(dc.challan_date).toLocaleDateString(),
-            deliveryDate: dc.delivery_date ? new Date(dc.delivery_date).toLocaleDateString() : "N/A",
-            vehicleNo: dc.vehicle_no,
-            consignor: {
-                name: dc.consignor_name,
-                address: dc.consignor_address,
-                gst: dc.consignor_gst,
-            },
-            consignee: {
-                name: dc.consignee_name,
-                address: dc.consignee_address,
-                gst: dc.consignee_gst,
-                contact: dc.consignee_contact,
-                phone: dc.consignee_phone,
-            },
-            reason: dc.reason,
-            items: items,
-            type: dc.dc_type,
-            signPath: "public/images/signature.png",
-            company: { logo: "public/images/lg.jpg" },
-            line: "public/images/line.png",
-            expiryDate: dc.expiry_date ? new Date(dc.expiry_date).toLocaleDateString() : "N/A",
+    // Prepare DC data for PDF
+    const dcData = {
+      challanNo: dc.challan_no,
+      challanDate: new Date(dc.challan_date).toLocaleDateString(),
+      deliveryDate: dc.delivery_date ? new Date(dc.delivery_date).toLocaleDateString() : "N/A",
+      vehicleNo: dc.vehicle_no,
+      consignor: {
+        name: dc.consignor_name,
+        address: dc.consignor_address,
+        gst: dc.consignor_gst,
+      },
+      consignee: {
+        name: dc.consignee_name,
+        address: dc.consignee_address,
+        gst: dc.consignee_gst,
+        contact: dc.consignee_contact,
+        phone: dc.consignee_phone,
+      },
+      reason: dc.reason,
+      items: items,
+      type: dc.dc_type,
+      signPath: "public/images/signature.png",
+      company: { logo: "public/images/lg.jpg" },
+      line: "public/images/line.png",
+      expiryDate: dc.expiry_date ? new Date(dc.expiry_date).toLocaleDateString() : "N/A",
 
-        };
-        const timestamp = Date.now();
-        const fileName = `DC_${dc.challan_no}_${timestamp}.pdf`;
-        const filePath = path.join(uploadsDir, fileName);
+    };
+    const timestamp = Date.now();
+    const fileName = `DC_${dc.challan_no}_${timestamp}.pdf`;
+    const filePath = path.join(uploadsDir, fileName);
 
-        generateDeliveryChallan(dcData, filePath);
+    generateDeliveryChallan(dcData, filePath);
 
-        // Wait for PDF generation
-        setTimeout(async () => {
-            if (fs.existsSync(filePath)) {
-                // Send email with PDF to requester
-                const transporter = nodemailer.createTransport({
-                    host: "smtp.office365.com",
-                    port: 587,
-                    secure: false,
-                    auth: {
-                        user: "No-reply@kietsindia.com",
-                        pass: process.env.NO_PASSWORD,
-                    },
-                    tls: { rejectUnauthorized: false },
-                });
+    // Wait for PDF generation
+    setTimeout(async () => {
+      if (fs.existsSync(filePath)) {
+        // Send email with PDF to requester
+        const transporter = nodemailer.createTransport({
+          host: "smtp.office365.com",
+          port: 587,
+          secure: false,
+          auth: {
+            user: "No-reply@kietsindia.com",
+            pass: process.env.NO_PASSWORD,
+          },
+          tls: { rejectUnauthorized: false },
+        });
 
-                await transporter.sendMail({
-                    from: "No-reply@kietsindia.com",
-                    to: requesterEmail,
-                    subject: `Delivery Challan Approved - ${dc.challan_no}`,
-                    html: `
+        await transporter.sendMail({
+          from: "No-reply@kietsindia.com",
+          to: requesterEmail,
+          subject: `Delivery Challan Approved - ${dc.challan_no}`,
+          html: `
                         <div style="font-family: Arial, sans-serif; padding: 20px;">
                             <h2 style="color: #28a745;">Delivery Challan Approved</h2>
                             <p>Dear User,</p>
@@ -8072,38 +8192,38 @@ app.post("/approve-dc/:id/approve@89", async (req, res) => {
                             <p>Best regards,<br>KIET Technologies Team</p>
                         </div>
                     `,
-                    attachments: [
-                        {
-                            filename: fileName,
-                            path: filePath,
-                            contentType: 'application/pdf'
-                        }
-                    ]
-                });
+          attachments: [
+            {
+              filename: fileName,
+              path: filePath,
+              contentType: 'application/pdf'
+            }
+          ]
+        });
 
-                // Clean up file after sending
-                fs.unlinkSync(filePath);
+        // Clean up file after sending
+        fs.unlinkSync(filePath);
 
-                res.send(`
+        res.send(`
                     <h1 style="color:green; font-family:sans-serif;">
                         ✔ Delivery Challan Approved Successfully!
                     </h1>
                     <p>PDF has been sent to the requester.</p>
                 `);
-            } else {
-                res.send(`
+      } else {
+        res.send(`
                     <h1 style="color:green; font-family:sans-serif;">
                         ✔ Delivery Challan Approved Successfully!
                     </h1>
                     <p>Note: PDF generation failed, but approval was successful.</p>
                 `);
-            }
-        }, 2000); // Wait 2 seconds for PDF generation
+      }
+    }, 2000); // Wait 2 seconds for PDF generation
 
-    } catch (err) {
-        console.error(err);
-        res.status(500).send("Error approving DC");
-    }
+  } catch (err) {
+    console.error(err);
+    res.status(500).send("Error approving DC");
+  }
 
 });
 
@@ -8430,7 +8550,7 @@ app.post("/submit-inventory_local", upload.single("invoice_local"), async (req, 
       addditionInfo,
       purchasedBy
     } = req.body;
-    console.log('req.body',req.body);
+    console.log('req.body', req.body);
 
     // Check if invoice file is uploaded
     const invoiceFile = req.file ? req.file.filename : null;
@@ -8569,11 +8689,11 @@ app.get("/api/daily-tasks", async (req, res) => {
 
 app.put("/api/assign_to", async (req, res) => {
   try {
-    const selectedValue=req.body.selectedValue;
-    console.log("req body values",req.body)
-    const id=req.body.current_id;
-    const budget=parseFloat(req.body.budgetValue);
-    const target=req.body.target;
+    const selectedValue = req.body.selectedValue;
+    console.log("req body values", req.body)
+    const id = req.body.current_id;
+    const budget = parseFloat(req.body.budgetValue);
+    const target = req.body.target;
     const updateQuery = `
       UPDATE project_info SET
         assigned_to = $1,
@@ -8583,10 +8703,10 @@ app.put("/api/assign_to", async (req, res) => {
         remaining_budget=$4
       WHERE id = $5
       RETURNING *
-    `;  
+    `;
     const values = [
       selectedValue,
-      budget  ,
+      budget,
       target,
       budget,
       id
@@ -8716,12 +8836,12 @@ app.post(
   upload.single('po_upload'),
   async (req, res) => {
     console.log('RAW BODY:', req.body);
-console.log('RAW ITEMS FIELD:', req.body.items);
-console.log('TYPE OF ITEMS:', typeof req.body.items);
+    console.log('RAW ITEMS FIELD:', req.body.items);
+    console.log('TYPE OF ITEMS:', typeof req.body.items);
 
-const poFilePath = req.file
-  ? `uploads/${req.file.filename}`
-  : null;
+    const poFilePath = req.file
+      ? `uploads/${req.file.filename}`
+      : null;
 
 
 
@@ -8773,7 +8893,7 @@ const poFilePath = req.file
           baseValue,
           totalValue,
           totalPoValuePending,
-          invoiceNo ,
+          invoiceNo,
           invoiceDate
         ]
       );
@@ -8889,15 +9009,11 @@ app.get("/assigned-projects/:userId", async (req, res) => {
 });
 
 
-app.get("/attendance", (req, res) => {
-  res.render("attendence", {
-    user: req.session.user
-  });
-});
+
 
 app.put("/api/mark_project_completed", async (req, res) => {
   const { project_id } = req.body;
-  console.log("backednd retrived",req.body);
+  console.log("backednd retrived", req.body);
   try {
     await pool.query(
       "UPDATE project_info SET project_status = 'Completed',delivery_status = 'Completed'  WHERE project_code = $1",
@@ -8910,106 +9026,11 @@ app.put("/api/mark_project_completed", async (req, res) => {
   }
 });
 
-app.post("/api/register-face", async (req, res) => {
-  try {
-    const { empId, name, image } = req.body;
-    console.log("Received:", empId, name, image?.substring(0,50));
 
-    const desc = await getDescriptor(image);
-    if (!desc) return res.json({ success: false, message: "No face detected" });
 
-    await pool.query(
-      `INSERT INTO employees (emp_id, name)
-       VALUES ($1,$2)
-       ON CONFLICT (emp_id) DO NOTHING`,
-      [empId, name]
-    );
 
-    await pool.query(
-      `INSERT INTO face_data (emp_id, face_descriptor)
-       VALUES ($1,$2)
-       ON CONFLICT (emp_id) DO UPDATE SET face_descriptor = EXCLUDED.face_descriptor`,
-      [empId, JSON.stringify(desc)]
-    );
 
-    res.json({ success: true, message: "Face registered successfully ✅" });
-  } catch (err) {
-    console.error("Register face error:", err);
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
 
-/* SCAN ATTENDANCE */
-app.post("/api/scan", async (req, res) => {
-  const scanDesc = await getDescriptor(req.body.image);
-  const location=req.body.location;
-  
-  if (!scanDesc) return res.json({ success: false });
-
-  const faces = await pool.query("SELECT emp_id, face_descriptor FROM face_data");
-
-  let matched = null;
-  let min = 0.6;
-
-  for (const f of faces.rows) {
-    const d = distance(scanDesc, f.face_descriptor);
-    if (d < min) {
-      min = d;
-      matched = f.emp_id;
-    }
-  }
-
-  if (!matched) return res.json({ success: false });
-
-  const now = new Date();
-  const status = now.getHours() > 9 ? "Late" : "Present";
-
-  await pool.query(
-    `INSERT INTO attendance (emp_id, date, time_in, status,lat, lng)
-     VALUES ($1,CURRENT_DATE,CURRENT_TIME,$2,$3,$4)
-     ON CONFLICT (emp_id,date) DO NOTHING`,
-    [matched, status,location.lat,location.lng]
-  );
-
-  res.json({ success: true, empId: matched, status });
-});
-
-/* HISTORY */
-async function getLocationName(lat, lng) {
-  if (!lat || !lng) return null;
-  try {
-    const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`;
-    const res = await fetch(url, {
-      headers: { "User-Agent": "FaceAttendanceApp/1.0" } // required by Nominatim
-    });
-    const data = await res.json();
-    return data.display_name;
-  } catch (err) {
-    console.error("Reverse geocoding error:", err);
-    return null;
-  }
-}
-
-app.get("/api/history", async (req, res) => {
-  try {
-    const result = await pool.query(
-      `SELECT emp_id, date, time_in, status, lat, lng
-       FROM attendance ORDER BY date DESC`
-    );
-
-    // Map lat/lng to human-readable locations
-    const rows = await Promise.all(result.rows.map(async r => {
-      const location = await getLocationName(r.lat, r.lng);
-      return { ...r, location };
-    }));
-
-    res.json(rows);
-
-  } catch (err) {
-    console.error("Error fetching history:", err);
-    res.status(500).json({ error: "Failed to fetch attendance history" });
-  }
-});
 
 
 app.get("/api/projects", async (req, res) => {
@@ -9042,8 +9063,8 @@ app.get("/api/projects", async (req, res) => {
 });
 
 
-app.put('/update/dc/close',async(req,res)=>{
-  const id_close=req.body.order_id;
+app.put('/update/dc/close', async (req, res) => {
+  const id_close = req.body.order_id;
   try {
     await pool.query(
       "UPDATE delivery_challan SET approval_status = 'Returned' WHERE id = $1",
@@ -9058,8 +9079,8 @@ app.put('/update/dc/close',async(req,res)=>{
 });
 
 app.post("/process/store", async (req, res) => {
-  const { process, who,prj_code} = req.body;
-  console.log("received data to backend",req.body);
+  const { process, who, prj_code } = req.body;
+  console.log("received data to backend", req.body);
 
   if (!process || !who) {
     return res.status(400).json({ message: "All fields required" });
@@ -9067,7 +9088,7 @@ app.post("/process/store", async (req, res) => {
 
   await pool.query(
     "INSERT INTO process_log (process, who,project_code) VALUES ($1, $2,$3)",
-    [process, who,prj_code]
+    [process, who, prj_code]
   );
 
   res.json({ message: "Stored successfully" });
@@ -9086,15 +9107,9 @@ app.get('/process/view/json', async (req, res) => {
 app.get('/getreq/:id/:project_code', async (req, res) => {
   
   try {
-    const { id } = req.params;
-    const order_id=id;
-    
-  
-    const { project_code } = req.params;
-    console.log("Project code received:", project_code);
-
-
-    
+    const { project_code,supplier_name } = req.params;
+    console.log("project_code",project_code);
+    console.log("supplier_name",supplier_name);
 
     const result = await pool.query(
       `SELECT assigned_to FROM project_info WHERE project_code = $1`,
@@ -9121,14 +9136,14 @@ app.get('/getreq/:id/:project_code', async (req, res) => {
 
       },
     });
-    console.log("assigned_to ",assignedToEmail);
+    console.log("assigned_to ", assignedToEmail);
 
     const approvalLink = `https://kietprocure.com/approve-project/${order_id}`;
     const viewLink = `https://kietprocure.com/view-project/${order_id}`;
 
     await transporter.sendMail({
       from: "No-reply@kietsindia.com",
-      to:assignedToEmail,
+      to: assignedToEmail,
       subject: `Approval Required — ${project_code}`,
       html: `
         <p><b>Dear Approver,</b></p>
@@ -9173,19 +9188,12 @@ app.get('/getreq/:id/:project_code', async (req, res) => {
 
 app.get('/view-project/:id', async (req, res) => {
   try {
-    const { id } = req.params;
-
-    // 🔒 Basic validation
-    if (isNaN(id)) {
-      return res.status(400).send("Invalid Project ID");
-    }
+    const { project_code,supplier_name } = req.params;
 
     // 1️⃣ Get PO Header
     const result = await pool.query(
-      `SELECT * 
-       FROM purchase_orders 
-       WHERE id = $1`,
-      [id]
+      `SELECT * FROM purchase_orders WHERE project_code_number = $1 and assign_status='submitted' and supplier_name=$2 `,
+      [project_code,supplier_name]
     );
 
     if (!result.rows.length) {
@@ -9399,7 +9407,7 @@ app.get('/process-details/:project_code', async (req, res) => {
   try {
     const { project_code } = req.params;
 
- const result = await pool.query(
+    const result = await pool.query(
       `SELECT process, who, created_at
        FROM process_log
        WHERE project_code = $1
@@ -10279,6 +10287,389 @@ app.get('/raise-ticket',  (req, res) => {
   res.render('raise-ticket');
 });
 
+// ═══════════════════════════════════════════════════════════════
+//  STOCK REGISTER ROUTES
+// ═══════════════════════════════════════════════════════════════
+
+// Ensure stock_register table exists on startup
+(async () => {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS stock_register (
+        id           SERIAL PRIMARY KEY,
+        dc_number    TEXT,
+        date         DATE NOT NULL,
+        item_name    TEXT NOT NULL,
+        description  TEXT,
+        project_name TEXT,
+        issued_to    TEXT,
+        opening_qty  NUMERIC(12,3) DEFAULT 0,
+        issues       NUMERIC(12,3) DEFAULT 0,
+        returned     NUMERIC(12,3) DEFAULT 0,
+        closing_qty  NUMERIC(12,3) DEFAULT 0,
+        remarks      TEXT,
+        department   TEXT DEFAULT 'EC LAB',
+        created_at   TIMESTAMPTZ DEFAULT NOW(),
+        updated_at   TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+    // Ensure the department column exists in case the table was created previously without it
+    await pool.query(`
+      ALTER TABLE stock_register ADD COLUMN IF NOT EXISTS department TEXT DEFAULT 'EC LAB';
+    `);
+    console.log('✅ stock_register table ready');
+  } catch(err) {
+    console.error('❌ Failed to create or alter stock_register table:', err.message);
+  }
+})();
+
+// Ensure items table exists on startup (item list with opening/closing qty)
+(async () => {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS items (
+        id           SERIAL PRIMARY KEY,
+        name         TEXT UNIQUE NOT NULL,
+        opening_qty  NUMERIC(12,3) DEFAULT 0,
+        closing_qty  NUMERIC(12,3) DEFAULT 0,
+        created_at   TIMESTAMPTZ DEFAULT NOW(),
+        updated_at   TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+    console.log('✅ items table ready');
+  } catch(err) {
+    console.error('❌ Failed to create items table:', err.message);
+  }
+})();
+
+// GET all items
+app.get('/api/items', async (req, res) => {
+  try {
+    const { rows } = await pool.query(`SELECT * FROM items ORDER BY name`);
+    res.json(rows);
+  } catch(err) {
+    console.error('Items GET error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST create new item
+app.post('/api/items', async (req, res) => {
+  try {
+    const { name, opening_qty, closing_qty } = req.body;
+    if (!name) return res.status(400).json({ success:false, error:'name required' });
+    const open = parseFloat(opening_qty) || 0;
+    const close = closing_qty !== undefined ? parseFloat(closing_qty) : open;
+    const { rows } = await pool.query(
+      `INSERT INTO items (name, opening_qty, closing_qty) VALUES ($1,$2,$3) RETURNING *`,
+      [name, open, close]
+    );
+    res.json({ success:true, item: rows[0] });
+  } catch(err) {
+    console.error('Items POST error:', err);
+    res.status(500).json({ success:false, error: err.message });
+  }
+});
+
+// PUT update item quantities
+app.put('/api/items/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { opening_qty, closing_qty } = req.body;
+    const { rows } = await pool.query(
+      `UPDATE items SET opening_qty=$1, closing_qty=$2, updated_at=NOW() WHERE id=$3 RETURNING *`,
+      [parseFloat(opening_qty)||0, parseFloat(closing_qty)||0, id]
+    );
+    if (!rows.length) return res.status(404).json({ success:false, error:'Item not found' });
+    res.json({ success:true, item: rows[0] });
+  } catch(err) {
+    console.error('Items PUT error:', err);
+    res.status(500).json({ success:false, error:'Internal server error' });
+  }
+});
+
+// GET all stock register entries
+app.get('/api/stock-register', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT * FROM stock_register ORDER BY date DESC, id DESC`
+    );
+    res.json(rows);
+  } catch(err) {
+    console.error('SR GET error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST create new stock register entry
+app.post('/api/stock-register', async (req, res) => {
+  try {
+    const {
+      dc_number, date, item_name, description, project_name,
+      issued_to, opening_qty, issues, returned, closing_qty, remarks, department
+    } = req.body;
+
+    if (!item_name || !date) {
+      return res.status(400).json({ success: false, error: 'item_name and date are required' });
+    }
+
+    const calc_closing = Math.max(0,
+      (parseFloat(opening_qty) || 0)
+      - (parseFloat(issues)    || 0)
+      + (parseFloat(returned)  || 0)
+    );
+
+    const { rows } = await pool.query(
+      `INSERT INTO stock_register
+         (dc_number, date, item_name, description, project_name,
+          issued_to, opening_qty, issues, returned, closing_qty, remarks, department)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       RETURNING *`,
+      [
+        dc_number || null,
+        date,
+        item_name,
+        description || null,
+        project_name || null,
+        issued_to || null,
+        parseFloat(opening_qty) || 0,
+        parseFloat(issues)      || 0,
+        parseFloat(returned)    || 0,
+        closing_qty !== undefined ? parseFloat(closing_qty) : calc_closing,
+        remarks || null,
+        department || 'EC LAB'
+      ]
+    );
+
+    // After creating stock entry, update items table to reflect new closing/opening quantities
+    const entry = rows[0];
+    try {
+      const itemRes = await pool.query(`SELECT * FROM items WHERE name ILIKE $1`, [item_name]);
+      const issuesN  = parseFloat(entry.issues)   || 0;
+      const returnedN = parseFloat(entry.returned) || 0;
+      if (itemRes.rows.length) {
+        const it = itemRes.rows[0];
+        const newClosing = (parseFloat(it.closing_qty) || 0) - issuesN + returnedN;
+        await pool.query(`UPDATE items SET closing_qty=$1, updated_at=NOW() WHERE id=$2`, [Math.max(0,newClosing), it.id]);
+      } else {
+        const openN  = parseFloat(entry.opening_qty) || 0;
+        const closeN = parseFloat(entry.closing_qty) || calc_closing;
+        await pool.query(`INSERT INTO items (name, opening_qty, closing_qty) VALUES ($1,$2,$3)`, [item_name, openN, closeN]);
+      }
+    } catch(updateErr) {
+      console.error('Failed to sync items after SR POST:', updateErr);
+    }
+
+    res.json({ success: true, entry: entry });
+  } catch(err) {
+    console.error('SR POST error:', err);
+    res.status(500).json({ success: false, error: 'Internal server error' });
+  }
+});
+
+// PUT update a stock register entry
+app.put('/api/stock-register/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const {
+      dc_number, date, item_name, description, project_name,
+      issued_to, opening_qty, issues, returned, closing_qty, remarks, department
+    } = req.body;
+
+    if (!item_name || !date) {
+      return res.status(400).json({ success: false, error: 'item_name and date are required' });
+    }
+
+    const calc_closing = Math.max(0,
+      (parseFloat(opening_qty) || 0)
+      - (parseFloat(issues)    || 0)
+      + (parseFloat(returned)  || 0)
+    );
+
+    const { rows } = await pool.query(
+      `UPDATE stock_register SET
+         dc_number=$1, date=$2, item_name=$3, description=$4, project_name=$5,
+         issued_to=$6, opening_qty=$7, issues=$8, returned=$9, closing_qty=$10,
+         remarks=$11, department=$12, updated_at=NOW()
+       WHERE id=$13 RETURNING *`,
+      [
+        dc_number || null,
+        date,
+        item_name,
+        description || null,
+        project_name || null,
+        issued_to || null,
+        parseFloat(opening_qty) || 0,
+        parseFloat(issues)      || 0,
+        parseFloat(returned)    || 0,
+        closing_qty !== undefined ? parseFloat(closing_qty) : calc_closing,
+        remarks || null,
+        department || 'EC LAB',
+        id
+      ]
+    );
+
+    if (!rows.length) {
+      return res.status(404).json({ success: false, error: 'Entry not found' });
+    }
+
+    const updated = rows[0];
+    // Sync items: adjust closing_qty by delta of issues/returned and handle item name change
+    try {
+      // fetch previous row to compute deltas
+      const prevRes = await pool.query('SELECT * FROM stock_register WHERE id=$1', [id]);
+      const prev = prevRes.rows[0];
+      const prevIssues = parseFloat(prev.issues) || 0;
+      const prevReturned= parseFloat(prev.returned) || 0;
+      const newIssues = parseFloat(updated.issues) || 0;
+      const newReturned = parseFloat(updated.returned) || 0;
+      const deltaIssues = newIssues - prevIssues;
+      const deltaReturned = newReturned - prevReturned;
+
+      // If item name changed, revert on previous item and apply on new item
+      if ((prev.item_name || '').toLowerCase() !== (updated.item_name || '').toLowerCase()) {
+        // revert previous item
+        const prevItRes = await pool.query('SELECT * FROM items WHERE name ILIKE $1', [prev.item_name]);
+        if (prevItRes.rows.length) {
+          const it = prevItRes.rows[0];
+          const newClosing = (parseFloat(it.closing_qty)||0) + prevIssues - prevReturned; // undo previous impact
+          await pool.query('UPDATE items SET closing_qty=$1, updated_at=NOW() WHERE id=$2', [Math.max(0,newClosing), it.id]);
+        }
+        // apply to new item
+        const newItRes = await pool.query('SELECT * FROM items WHERE name ILIKE $1', [updated.item_name]);
+        if (newItRes.rows.length) {
+          const it = newItRes.rows[0];
+          const newClosing = (parseFloat(it.closing_qty)||0) - newIssues + newReturned;
+          await pool.query('UPDATE items SET closing_qty=$1, updated_at=NOW() WHERE id=$2', [Math.max(0,newClosing), it.id]);
+        } else {
+          const openN = parseFloat(updated.opening_qty)||0;
+          const closeN= parseFloat(updated.closing_qty)||0;
+          await pool.query('INSERT INTO items (name, opening_qty, closing_qty) VALUES ($1,$2,$3)', [updated.item_name, openN, closeN]);
+        }
+      } else {
+        // same item name — adjust by deltas
+        const itRes = await pool.query('SELECT * FROM items WHERE name ILIKE $1', [updated.item_name]);
+        if (itRes.rows.length) {
+          const it = itRes.rows[0];
+          const newClosing = (parseFloat(it.closing_qty)||0) - deltaIssues + deltaReturned;
+          await pool.query('UPDATE items SET closing_qty=$1, updated_at=NOW() WHERE id=$2', [Math.max(0,newClosing), it.id]);
+        }
+      }
+    } catch(syncErr) {
+      console.error('Failed to sync items after SR PUT:', syncErr);
+    }
+
+    res.json({ success: true, entry: updated });
+  } catch(err) {
+    console.error('SR PUT error:', err);
+    res.status(500).json({ success: false, error: 'Internal server error' });
+  }
+});
+
+// POST record a return — increments returned and closing_qty
+app.post('/api/stock-register/:id/return', async (req, res) => {
+  try {
+    const { id }        = req.params;
+    const { return_qty, remarks } = req.body;
+    const qty = parseFloat(return_qty);
+
+    if (!qty || qty <= 0) {
+      return res.status(400).json({ success: false, error: 'return_qty must be > 0' });
+    }
+
+    // Fetch current row
+    const current = await pool.query('SELECT * FROM stock_register WHERE id=$1', [id]);
+    if (!current.rows.length) {
+      return res.status(404).json({ success: false, error: 'Entry not found' });
+    }
+    const row = current.rows[0];
+
+    const new_returned    = (parseFloat(row.returned)    || 0) + qty;
+    const new_closing_qty = (parseFloat(row.closing_qty) || 0) + qty;
+    const new_remarks     = remarks
+      ? `${row.remarks ? row.remarks + ' | ' : ''}Return: ${qty} — ${remarks}`
+      : row.remarks;
+
+    const { rows } = await pool.query(
+      `UPDATE stock_register
+         SET returned=$1, closing_qty=$2, remarks=$3, updated_at=NOW()
+       WHERE id=$4 RETURNING *`,
+      [new_returned, new_closing_qty, new_remarks, id]
+    );
+
+    // Also sync items table: increase closing_qty for the item
+    try {
+      const srRow = rows[0];
+      const itRes = await pool.query('SELECT * FROM items WHERE name ILIKE $1', [srRow.item_name]);
+      if (itRes.rows.length) {
+        const it = itRes.rows[0];
+        const updatedClosing = (parseFloat(it.closing_qty)||0) + qty;
+        await pool.query('UPDATE items SET closing_qty=$1, updated_at=NOW() WHERE id=$2', [updatedClosing, it.id]);
+      } else {
+        // Insert new item record if missing
+        await pool.query('INSERT INTO items (name, opening_qty, closing_qty) VALUES ($1,$2,$3)', [srRow.item_name, 0, qty]);
+      }
+    } catch(syncErr) {
+      console.error('Failed to sync items after SR RETURN:', syncErr);
+    }
+
+    res.json({ success: true, entry: rows[0], new_closing_qty });
+  } catch(err) {
+    console.error('SR RETURN error:', err);
+    res.status(500).json({ success: false, error: 'Internal server error' });
+  }
+});
+
+initInventoryExtended(app, pool);
+
+// ── Quotation status flags migration ──────────────────────────
+(async () => {
+  try {
+    await pool.query(`
+      ALTER TABLE quotations
+        ADD COLUMN IF NOT EXISTS po_received BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS invoiced    BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS completed   BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS note        TEXT DEFAULT '';
+    `);
+    await pool.query(`
+      ALTER TABLE vk_quotations
+        ADD COLUMN IF NOT EXISTS po_received BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS invoiced    BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS completed   BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS note        TEXT DEFAULT '';
+    `);
+    console.log('✅ Quotation status flag and note columns ready');
+  } catch (err) {
+    console.error('❌ Failed to add quotation flag columns:', err.message);
+  }
+})();
+
+// ── PATCH /api/quotation-flags/:id ────────────────────────────
+// Body: { field: 'po_received'|'invoiced'|'completed'|'note', value: ... }
+// Query: ?type=regular|vk   (defaults to regular)
+app.patch('/api/quotation-flags/:id', async (req, res) => {
+  if (!req.session.user) return res.status(401).json({ error: 'Not logged in' });
+  const { id } = req.params;
+  const { field, value } = req.body;
+  const quotationType = req.query.type === 'vk' ? 'vk' : 'regular';
+
+  const allowed = ['po_received', 'invoiced', 'completed', 'note'];
+  if (!allowed.includes(field)) return res.status(400).json({ error: 'Invalid field' });
+
+  const table = quotationType === 'vk' ? 'vk_quotations' : 'quotations';
+  try {
+    const val = field === 'note' ? String(value || '') : Boolean(value);
+    await pool.query(
+      `UPDATE ${table} SET ${field} = $1 WHERE id = $2`,
+      [val, parseInt(id)]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    console.error('❌ Quotation flag update error:', err);
+    res.status(500).json({ error: 'Failed to update flag' });
+  }
+});
 
 const PORT = process.env.PORT || 3000;
 
