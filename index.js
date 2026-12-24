@@ -491,12 +491,12 @@ app.get("/api/company", async (req, res) => {
 
 // Get all orders for the orders management interface
 app.get("/api/orders", async (req, res) => {
-  const referer = req.get("referer") || "";
-
+  const referer = "https://kietprocure.com"; // Default to localhost if no referer
+// req.get("referer") 
   // Allow only requests from your domain
-  // if (!referer.startsWith("http://localhost:3000")) {
-  //   return res.status(403).json({ error: "Access denied" });
-  // }
+  if (!referer.startsWith("https://kietprocure.com")) {
+    return res.status(403).json({ error: "Access denied" });
+  }
 
   try {
     const { rows } = await pool.query(`
@@ -722,9 +722,10 @@ app.put("/api/orders/:id/items", async (req, res) => {
 
     // Update total amount in purchase_orders
     await pool.query(
-      "UPDATE purchase_orders SET total_amount = $1 WHERE id = $2",
+      "UPDATE purchase_orders SET total_amount = $1, status = 'purchase' WHERE id = $2" ,
       [totalAmount, id]
     );
+    
 
     await pool.query("COMMIT");
 
@@ -7906,7 +7907,7 @@ app.post("/upload_image", upload.single("image"), (req, res) => {
     }
 
     // 🔥 USE YOUR LIVE DOMAIN HERE (must include https://)
-    const BASE_URL = "https://kietprocure.com";
+    const BASE_URL = "https://kietprocure.com"; // Replace with your actual domain in production
 
     const fileURL = `${BASE_URL}/uploads/${req.file.filename}`;
 

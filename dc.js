@@ -128,7 +128,7 @@ function generateDeliveryChallan(dcData, filePath) {
                   { text: dcData.consignee?.name || "", font: "Times", margin: [10, 0, 0, 5] },
                   { text: dcData.consignee?.address || "", font: "Times", margin: [10, 0, 0, 5], lineHeight: 1.5 },
                   // { text: `GSTIN: ${dcData.consignee?.gst || "N/A"}`, font: "Times", margin: [10, 0, 0, 5] },
-                  // { text: `Contact: ${dcData.consignee?.contact || "N/A"}`, font: "Times", margin: [10, 0, 0, 5] },
+                  { text: `Contact: ${dcData.consignee?.contact || "N/A"}`, font: "Times", margin: [10, 0, 0, 5] },
                   { text: `Phone: ${dcData.consignee?.phone || "N/A"}`, font: "Times", margin: [10, 0, 0, 5] },
                 ],
               },
