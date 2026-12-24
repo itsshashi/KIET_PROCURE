@@ -3,8 +3,6 @@ import generatePurchaseOrder from "./print.js"; // adjust path if needed
 import sharp from "sharp";
 
 import XLSX from "xlsx";
-// import '@tensorflow/tfjs-node';
-
 
 import generateDeliveryChallan from "./dc.js";
 import fetch from "node-fetch";
@@ -85,9 +83,6 @@ app.use(express.json({ limit: "50mb" }));
 
 // Serve frontend (place index.html in /public)
 app.use(express.static(path.join(__dirname, "public")));
-
-// Serve models directory so the browser can download them
-app.use('/models', express.static(path.join(__dirname, 'models')));
 
 app.use(express.static("public"));
 app.set("view engine", "ejs");
