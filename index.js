@@ -29,7 +29,8 @@ import { query } from "express-validator";
 import { sendNotification } from "./routes/pushNotifications.js";
 import initInventoryExtended from "./inventoryExtended.js";
 import { assign } from "nodemailer/lib/shared/index.js";
-const db_pass = process.env.DB_PASSWORD;
+//const db_pass = process.env.DB_PASSWORD;
+const db_pass = 'KIET@tech123';
 // =============================
 // CONFIG
 // =============================
@@ -60,6 +61,40 @@ const pool = new Pool({
   password:'KIET@tech123',
   port: 5432,
 });
+
+// =============================
+// DB INIT — create tables if not exist
+// =============================
+(async () => {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS security_grn_items (
+        id             SERIAL PRIMARY KEY,
+        purchase_order_id INTEGER NOT NULL,
+        grn_number     VARCHAR(50) NOT NULL,
+        item_id        INTEGER,
+        description    TEXT,
+        ordered_qty    INTEGER,
+        received_qty   INTEGER NOT NULL DEFAULT 0,
+        created_at     TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    console.log('✅ security_grn_items table ready');
+  } catch (err) {
+    console.error('❌ Failed to create security_grn_items table:', err.message);
+  }
+})();
+
+await pool.query(`
+  ALTER TABLE purchase_orders
+    ADD COLUMN IF NOT EXISTS payment_option TEXT,
+    ADD COLUMN IF NOT EXISTS payment_date DATE,
+    ADD COLUMN IF NOT EXISTS credit_days INTEGER
+`);
+await pool.query(
+  "ALTER TABLE inventory_entries ALTER COLUMN invoice_file TYPE TEXT"
+);
+
 app.use('/qt_uploads', express.static(path.join(__dirname, 'qt_uploads')));
 
 
@@ -242,7 +277,28 @@ app.get("/api/inventory-invoice/:poNumber", async (req, res) => {
       return res.status(404).json({ error: "Invoice file not found" });
     }
 
-    const invoiceFile = invoiceResult.rows[0].invoice_file;
+    const storedInvoiceFiles = invoiceResult.rows[0].invoice_file;
+    let invoiceFiles;
+    try {
+      const parsedInvoiceFiles = JSON.parse(storedInvoiceFiles);
+      invoiceFiles = Array.isArray(parsedInvoiceFiles)
+        ? parsedInvoiceFiles
+        : [storedInvoiceFiles];
+    } catch {
+      invoiceFiles = [storedInvoiceFiles];
+    }
+
+    const invoiceIndex =
+      req.query.index === undefined ? 0 : Number(req.query.index);
+    if (
+      !Number.isInteger(invoiceIndex) ||
+      invoiceIndex < 0 ||
+      invoiceIndex >= invoiceFiles.length
+    ) {
+      return res.status(404).json({ error: "Invoice file not found" });
+    }
+
+    const invoiceFile = invoiceFiles[invoiceIndex];
     const safeFileName = path.basename(invoiceFile); // prevent traversal attacks
     const filePath = path.join(uploadsDir, safeFileName);
 
@@ -687,25 +743,26 @@ app.get("/api/orders/search/filter", async (req, res) => {
 
     let query = `
             SELECT
-                id,
-                purchase_order_number as order_id,
-                project_name as project,
-                supplier_name as supplier,
-                supplier_gst,
-                supplier_address,
-                shipping_address,
-                ordered_by as requested_by,
-                date_required,
-                COALESCE(total_amount, 0) as total_amount,
-                status,
-                urgency,
-                notes,
-                quotation_file,
-                po_number,
-                terms_of_payment as payment_terms,
-                created_at
-            FROM purchase_orders
-            WHERE 1=1
+              id,
+              po_number,
+              purchase_order_number as order_id,
+              purchase_order_number,
+              project_name as project,
+              supplier_name as supplier,
+              supplier_gst,
+              supplier_address,
+              shipping_address,
+              ordered_by as requested_by,
+              date_required,
+              COALESCE(total_amount, 0) as total_amount,
+              status,
+              urgency,
+              notes,
+              quotation_file,
+              terms_of_payment as payment_terms,
+              created_at
+          FROM purchase_orders
+          WHERE 1=1
         `;
 
     let params = [];
@@ -877,7 +934,7 @@ app.get("/api/delivery-challan/:id/items", async (req, res) => {
 });
 
 // POST route to handle inventory form submission from Inventory.ejs
-app.post("/submit-inventory", upload.single("invoice"), async (req, res) => {
+app.post("/submit-inventory", upload.array("invoice"), async (req, res) => {
   // if (!req.session.user) {
   //     return res.status(401).json({ success: false, error: 'Not authenticated' });
   // }
@@ -900,8 +957,13 @@ app.post("/submit-inventory", upload.single("invoice"), async (req, res) => {
         .json({ success: false, error: "Order ID and GRN are required" });
     }
 
-    // Check if invoice file is uploaded
-    const invoiceFile = req.file ? req.file.filename : null;
+    const invoiceFiles = req.files.map((file) => file.filename);
+    if (invoiceFiles.length === 0) {
+      return res
+        .status(400)
+        .json({ success: false, error: "At least one invoice file is required" });
+    }
+    const storedInvoiceFiles = JSON.stringify(invoiceFiles);
 
     // Insert inventory entry into inventory_entries table
     const insertQuery = `
@@ -914,7 +976,7 @@ app.post("/submit-inventory", upload.single("invoice"), async (req, res) => {
     const values = [
       order_id,
       grn,
-      invoiceFile,
+      storedInvoiceFiles,
       supplier_account_number || null,
       supplier_account_name || null,
       supplier_ifsc_code || null,
@@ -945,7 +1007,11 @@ app.post("/submit-inventory", upload.single("invoice"), async (req, res) => {
     res.json({
       success: true,
       message: "Inventory entry submitted successfully",
-      entry: rows[0],
+      entry: {
+        ...rows[0],
+        invoice_file: invoiceFiles[0],
+        invoice_files: invoiceFiles,
+      },
     });
   } catch (error) {
     console.error("Error submitting inventory entry:", error);
@@ -966,7 +1032,19 @@ app.get("/", (req, res) => res.render("index.ejs", { message: "" }));
 
 // Login submit
 app.post("/submit", async (req, res) => {
+ // Guard against missing/empty body
+  if (!req.body || typeof req.body !== "object") {
+   
+    console.warn("⚠ /submit received with no parsable body. Headers:", req.headers["content-type"]);
+    return res.render("index.ejs", { message: "Invalid request. Please try again." });
+  }
+
   const { email, password, role } = req.body;
+
+  if (!email || !password || !role) {
+    return res.render("index.ejs", { message: "Email, password, and role are required" });
+  }
+
   console.log("▶ /submit called for", email, "as", role);
 
   try {
@@ -1063,7 +1141,13 @@ const safeUpload = (req, res, next) => {
 
 app.post("/order_raise", safeUpload, async (req, res) => {
   console.log("▶ /order_raise called");
-   const {
+
+  // 🔹 1. Session validation — first, before any DB work
+  if (!req.session.user) {
+    return res.status(401).json({ success: false, error: "Not authenticated" });
+  }
+
+  const {
     projectName,
     projectCodeNumber,
     supplierName,
@@ -1078,37 +1162,38 @@ app.post("/order_raise", safeUpload, async (req, res) => {
     singleSupplier,
     termsOfPayment,
     currency,
-    billingAddress
+    billingAddress,
+    paymentOptions,
+    paymentDate,
+    creditDays
   } = req.body;
 
-    
-  // 🔹 2. Precondition check (with correct row access)
-  const precond = await pool.query(
-    `SELECT * FROM project_info WHERE project_code = $1`,
-    [projectCodeNumber]
-  );
-
-  if (!precond.rows.length) {
-    return res.status(404).json({ success: false, error: "Project not found" });
+  const allowedPaymentOptions = ["advance", "credit", "after dispatch", "before dispatch"];
+  if (!allowedPaymentOptions.includes(paymentOptions)) {
+    return res.status(400).json({ success: false, error: "Please select a valid payment option" });
   }
 
-  if (precond.rows[0].remaining_cost < 15) {
-  return res.status(400).json({
-    success: false,
-    error: "Budget Exceeded",
-    remaining: precond.rows[0].remaining_cost,  // send actual value
-    required: 15
-  });
-}
-
-
-  // 🔹 1. Session validation
-  if (!req.session.user) {
-    return res.status(401).json({ success: false, error: "Not authenticated" });
+  let paymentDateValue = null;
+  let creditDaysValue = null;
+  if (paymentOptions === "credit") {
+    creditDaysValue = Number(creditDays);
+    if (!Number.isSafeInteger(creditDaysValue) || creditDaysValue < 1) {
+      return res.status(400).json({ success: false, error: "Enter a valid credit period in days" });
+    }
+  } else {
+    const parsedPaymentDate = new Date(`${paymentDate}T00:00:00.000Z`);
+    if (
+      typeof paymentDate !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(paymentDate) ||
+      Number.isNaN(parsedPaymentDate.getTime()) ||
+      parsedPaymentDate.toISOString().slice(0, 10) !== paymentDate
+    ) {
+      return res.status(400).json({ success: false, error: "Select a valid payment date" });
+    }
+    paymentDateValue = paymentDate;
   }
 
- 
-  // 🔹 2. Build products array (since frontend sends each field as an array)
+  // 🔹 2. Build products array
   let products = [];
   try {
     if (Array.isArray(req.body.partNo)) {
@@ -1124,9 +1209,25 @@ app.post("/order_raise", safeUpload, async (req, res) => {
           discount: req.body.discount[i],
         });
       }
+    } else if (req.body.partNo) {
+      // single product submitted as plain fields, not arrays
+      products.push({
+        partNo: req.body.partNo,
+        description: req.body.description,
+        hsn: req.body.hsn,
+        quantity: req.body.quantity,
+        unitPrice: req.body.unitPrice,
+        gst: req.body.gst,
+        unit: req.body.unit,
+        discount: req.body.discount,
+      });
     }
   } catch (err) {
     return res.status(400).json({ success: false, error: "Invalid product fields" });
+  }
+
+  if (!products.length) {
+    return res.status(400).json({ success: false, error: "No products submitted" });
   }
 
   console.log("🔥 Products:", products);
@@ -1136,27 +1237,53 @@ app.post("/order_raise", safeUpload, async (req, res) => {
   const contact = phone;
   const single = singleSupplier === "on";
 
+  // 🔹 3. Calculate total BEFORE touching the DB
+  let totalAmount = 0;
+  products.forEach((p) => {
+    const unitPrice = parseFloat(p.unitPrice) || 0;
+    const discount = parseFloat(p.discount) || 0;
+    const quantity = parseInt(p.quantity) || 0;
+    const gst = parseFloat(p.gst) || 0;
+
+    const amount = quantity * unitPrice;
+    const afterDiscount = amount - discount;
+    const gstAmt = afterDiscount * (gst / 100);
+
+    totalAmount += afterDiscount + gstAmt;
+  });
+
   try {
     console.log("▶ BEGIN TRANSACTION");
     await pool.query("BEGIN");
 
+    // 🔹 4. Lock the project row and check budget INSIDE the transaction
+    const budgetResult = await pool.query(
+      `SELECT remaining_budget
+       FROM project_info
+       WHERE project_code = $1
+       FOR UPDATE`,
+      [projectCodeNumber]
+    );
+
+    if (!budgetResult.rows.length) {
+      await pool.query("ROLLBACK");
+      return res.status(404).json({ success: false, error: "Project not found" });
+    }
+
+    const remainingBudget = Number(budgetResult.rows[0].remaining_budget);
+
+    if (remainingBudget < (totalAmount-(totalAmount*0.18))) {
+      await pool.query("ROLLBACK");
+      return res.status(400).json({
+        success: false,
+        error: "Budget Exceeded",
+        remaining: remainingBudget,
+        required: totalAmount
+      });
+    }
+
     // 🔹 Generate PO number
     const purchaseOrderNumber = await generatePurchaseOrderNumber();
-
-    // 🔹 Calculate total
-    let totalAmount = 0;
-    products.forEach((p) => {
-      const unitPrice = parseFloat(p.unitPrice) || 0;
-      const discount = parseFloat(p.discount) || 0;
-      const quantity = parseInt(p.quantity) || 0;
-      const gst = parseFloat(p.gst) || 0;
-
-      const amount = quantity * unitPrice;
-      const afterDiscount = amount - discount;
-      const gstAmt = afterDiscount * (gst / 100);
-
-      totalAmount += afterDiscount + gstAmt;
-    });
 
     // 🔹 Insert purchase order
     const orderInsert = await pool.query(
@@ -1164,31 +1291,16 @@ app.post("/order_raise", safeUpload, async (req, res) => {
       (project_name, project_code_number, purchase_order_number, supplier_name,
        supplier_gst, supplier_address, shipping_address, urgency, date_required,
        notes, ordered_by, quotation_file, total_amount, reference_no, contact,
-       single, terms_of_payment,currency,raised_amount,billing_address)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+       single, terms_of_payment, currency, raised_amount, billing_address,
+       payment_option, payment_date, credit_days)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
       RETURNING id`,
       [
-        projectName,
-        projectCodeNumber,
-        purchaseOrderNumber,
-        supplierName,
-        supplierGst,
-        supplierAddress,
-        shippingAddress,
-        urgency,
-        dateRequired,
-        notes,
-        orderedBy,
-        quotationFile,
-        totalAmount,
-        reference_no,
-        contact,
-        single,
-        termsOfPayment,
-        currency,
-        totalAmount,
-        billingAddress
-
+        projectName, projectCodeNumber, purchaseOrderNumber, supplierName,
+        supplierGst, supplierAddress, shippingAddress, urgency, dateRequired,
+        notes, orderedBy, quotationFile, totalAmount, reference_no, contact,
+        single, termsOfPayment, currency, totalAmount, billingAddress,
+        paymentOptions, paymentDateValue, creditDaysValue
       ]
     );
 
@@ -1202,39 +1314,28 @@ app.post("/order_raise", safeUpload, async (req, res) => {
          unit_price, gst, project_name, discount, unit)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
         [
-          orderId,
-          p.partNo,
-          p.description,
-          p.hsn,
-          parseInt(p.quantity),
-          parseFloat(p.unitPrice),
-          parseFloat(p.gst),
-          projectName,
-          parseFloat(p.discount),
-          p.unit,
+          orderId, p.partNo, p.description, p.hsn,
+          parseInt(p.quantity), parseFloat(p.unitPrice), parseFloat(p.gst),
+          projectName, parseFloat(p.discount), p.unit,
         ]
       );
     }
 
+    // 🔹 Deduct budget in the SAME transaction, using the locked row's value
+    const newRemaining = remainingBudget - totalAmount;
+    // await pool.query(
+    //   `UPDATE project_info SET remaining_budget = $1 WHERE project_code = $2`,
+    //   [newRemaining, projectCodeNumber]
+    // );
+
+    await pool.query(
+      "UPDATE project_info SET remaining_budget = $1 WHERE project_code = $2",
+      [newRemaining, projectCodeNumber]
+    );
     await pool.query("COMMIT");
-    console.log("✔ DB Transaction committed");
-    const result3 = await pool.query(`select remaining_budget from project_info where project_code=$1`, [projectCodeNumber]);
-    const remain_b = result3.rows[0].remaining_budget;
-    const calc = remain_b - totalAmount;
-    const result4 = await pool.query(`update project_info  set remaining_budget=$1 where project_code=$2`, [calc, projectCodeNumber]);
+    console.log("✔ DB Transaction committed. New remaining budget:", newRemaining);
 
-
-    console.log("result rows", result3.rows[0])
-
-
-
-    // 🔹 Send email
-
-
-    // 🔹 Final response
-    return res.json({ success: true, message: "✅ Order submitted successfully",poId: orderId });
-
-
+    return res.json({ success: true, message: "✅ Order submitted successfully", poId: orderId });
 
   } catch (err) {
     console.error("❌ ERROR:", err);
@@ -1395,20 +1496,62 @@ app.get("/api/account-details", async (req, res) => {
   }
 
   try {
+    await ensureAccountEmailDecisionsTable();
+
     // Build the base query to fetch purchase orders with status 'sent', left join with inventory_entries for bank details
     let query = `
       SELECT
         po.id as id,
         po.po_number as po_number,
         po.supplier_name,
+        po.ordered_by,
         po.terms_of_payment,
         po.total_amount as amount,
+        po.payment_option,
+        po.payment_date,
+        po.credit_days,
+        first_grn.grn_numbers AS grn_numbers,
+        first_grn.grn_date AS first_grn_date,
+        CASE
+          WHEN po.payment_option = 'credit'
+            AND po.credit_days IS NOT NULL
+            AND first_grn.grn_date IS NOT NULL
+            THEN first_grn.grn_date + po.credit_days
+          WHEN po.payment_date IS NOT NULL THEN po.payment_date
+          ELSE NULL
+        END AS payment_due_date,
         ie.supplier_account_number,
         ie.supplier_account_name,
-        ie.supplier_ifsc_code
+        ie.supplier_ifsc_code,
+        EXISTS (
+          SELECT 1
+          FROM account_email_decisions aed
+          WHERE aed.purchase_order_id = po.id
+        ) AS email_sent
       FROM purchase_orders po
       LEFT JOIN inventory_entries ie ON po.id = ie.purchase_order_id
-      WHERE po.status IN ( 'inventory_processed', 'sent' )
+      LEFT JOIN LATERAL (
+        SELECT
+          STRING_AGG(DISTINCT grn_records.grn_number, ', ' ORDER BY grn_records.grn_number) AS grn_numbers,
+          MIN(grn_records.created_at)::date AS grn_date
+        FROM (
+          SELECT grn_number, created_at
+          FROM security_grn_items
+          WHERE purchase_order_id = po.id
+          UNION ALL
+          SELECT grn_number, created_at
+          FROM inventory_entries
+          WHERE purchase_order_id = po.id
+        ) grn_records
+      ) first_grn ON TRUE
+      WHERE (
+        po.status IN ('received', 'inventory_processed')
+        OR EXISTS (
+          SELECT 1
+          FROM security_grn_items saved_grn
+          WHERE saved_grn.purchase_order_id = po.id
+        )
+      )
     `;
     let params = [];
     let paramCount = 0;
@@ -1448,6 +1591,193 @@ app.get("/api/account-details", async (req, res) => {
   }
 });
 
+const ensureAccountEmailDecisionsTable = () => pool.query(`
+  CREATE TABLE IF NOT EXISTS account_email_decisions (
+    token_hash TEXT PRIMARY KEY,
+    purchase_order_id INTEGER NOT NULL,
+    ordered_by TEXT NOT NULL,
+    po_number TEXT,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ,
+    decision TEXT
+  )
+`);
+
+const escapeEmailHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+}[char]));
+
+async function sendPaymentReminderEmail() {
+  const { rows } = await pool.query(`
+    WITH reference_date AS (
+      SELECT timezone('Asia/Kolkata', NOW())::date AS today
+    ),
+    payments AS (
+      SELECT
+        po.id,
+        po.purchase_order_number AS po_number,
+        po.supplier_name,
+        po.total_amount AS amount,
+        CASE
+          WHEN po.payment_option = 'credit'
+            AND po.credit_days IS NOT NULL
+            AND first_grn.grn_date IS NOT NULL
+            THEN first_grn.grn_date + po.credit_days
+          WHEN po.payment_date IS NOT NULL THEN po.payment_date
+          ELSE NULL
+        END AS payment_due_date
+      FROM purchase_orders po
+      LEFT JOIN LATERAL (
+        SELECT MIN(created_at)::date AS grn_date
+        FROM security_grn_items
+        WHERE purchase_order_id = po.id
+      ) first_grn ON TRUE
+      WHERE po.status = 'inventory_processed'
+    )
+    SELECT
+      payments.*,
+      payments.payment_due_date - reference_date.today AS days_until_due
+    FROM payments
+    CROSS JOIN reference_date
+    WHERE payments.payment_due_date IS NOT NULL
+      AND payments.payment_due_date <= reference_date.today + 7
+    ORDER BY payments.payment_due_date ASC, payments.po_number ASC
+  `);
+
+  if (rows.length === 0) return;
+
+  const overduePayments = rows.filter((payment) => payment.days_until_due < 0);
+  const dueSoonPayments = rows.filter((payment) => payment.days_until_due >= 0);
+  const formatDate = (value) => new Date(`${String(value).slice(0, 10)}T00:00:00Z`)
+    .toLocaleDateString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    });
+  const formatAmount = (value) => `₹${Number(value || 0).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+  const renderPaymentRows = (payments) => payments.map((payment) => `
+    <tr>
+      <td>${escapeEmailHtml(payment.po_number)}</td>
+      <td>${escapeEmailHtml(payment.supplier_name)}</td>
+      <td>${escapeEmailHtml(formatAmount(payment.amount))}</td>
+      <td>${escapeEmailHtml(formatDate(payment.payment_due_date))}</td>
+      <td>${payment.days_until_due < 0
+        ? `${Math.abs(payment.days_until_due)} day${Math.abs(payment.days_until_due) === 1 ? "" : "s"} overdue`
+        : payment.days_until_due === 0
+          ? "Due today"
+          : `Due in ${payment.days_until_due} day${payment.days_until_due === 1 ? "" : "s"}`}</td>
+    </tr>
+  `).join("");
+  const renderSection = (title, payments) => payments.length === 0 ? "" : `
+    <h3>${title} (${payments.length})</h3>
+    <table style="border-collapse: collapse; width: 100%; margin-bottom: 24px;">
+      <thead>
+        <tr>
+          <th style="border: 1px solid #ddd; padding: 8px; text-align: left;">PO Number</th>
+          <th style="border: 1px solid #ddd; padding: 8px; text-align: left;">Supplier</th>
+          <th style="border: 1px solid #ddd; padding: 8px; text-align: left;">Amount</th>
+          <th style="border: 1px solid #ddd; padding: 8px; text-align: left;">Due Date</th>
+          <th style="border: 1px solid #ddd; padding: 8px; text-align: left;">Status</th>
+        </tr>
+      </thead>
+      <tbody>${renderPaymentRows(payments)}</tbody>
+    </table>
+  `;
+  const transporter = nodemailer.createTransport({
+    host: "smtp.office365.com",
+    port: 587,
+    secure: false,
+    auth: {
+      user: "No-reply@kietsindia.com",
+      pass: process.env.NO_PASSWORD,
+    },
+  });
+
+  await transporter.sendMail({
+    from: '"KIET Technologies" <No-reply@kietsindia.com>',
+    to: "accounts@kietsindia.com",
+    subject: `Payment reminder: ${dueSoonPayments.length} due soon, ${overduePayments.length} overdue`,
+    html: `
+      <p>Hello Accounts Team,</p>
+      <p>Here is the daily summary of unpaid purchase order payments.</p>
+      ${renderSection("Overdue Payments", overduePayments)}
+      ${renderSection("Due Within 7 Days", dueSoonPayments)}
+      <p>This is an automated reminder from KIET Procure.</p>
+    `,
+    text: [
+      "Hello Accounts Team,",
+      "",
+      "Here is the daily summary of unpaid purchase order payments.",
+      "",
+      `Overdue Payments (${overduePayments.length}):`,
+      ...overduePayments.map((payment) =>
+        `${payment.po_number} | ${payment.supplier_name} | ${formatAmount(payment.amount)} | Due ${formatDate(payment.payment_due_date)} | ${Math.abs(payment.days_until_due)} day(s) overdue`
+      ),
+      "",
+      `Due Within 7 Days (${dueSoonPayments.length}):`,
+      ...dueSoonPayments.map((payment) =>
+        `${payment.po_number} | ${payment.supplier_name} | ${formatAmount(payment.amount)} | Due ${formatDate(payment.payment_due_date)}`
+      ),
+      "",
+      "This is an automated reminder from KIET Procure.",
+    ].join("\n"),
+  });
+
+  console.log(`✅ Payment reminder email sent to accounts@kietsindia.com (${rows.length} payments)`);
+}
+
+function getDelayUntilNextPaymentReminder() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  const todayInIndia = Date.UTC(
+    Number(values.year),
+    Number(values.month) - 1,
+    Number(values.day),
+  );
+  const currentTimeInIndia = Date.UTC(
+    Number(values.year),
+    Number(values.month) - 1,
+    Number(values.day),
+    Number(values.hour),
+    Number(values.minute),
+    Number(values.second),
+  );
+  let nextReminderInIndia = todayInIndia + 9 * 60 * 60 * 1000;
+  if (nextReminderInIndia <= currentTimeInIndia) {
+    nextReminderInIndia += 24 * 60 * 60 * 1000;
+  }
+  return nextReminderInIndia - currentTimeInIndia;
+}
+
+function schedulePaymentReminderEmail() {
+  setTimeout(async () => {
+    try {
+      await sendPaymentReminderEmail();
+    } catch (error) {
+      console.error("❌ Failed to send daily payment reminder email:", error);
+    } finally {
+      schedulePaymentReminderEmail();
+    }
+  }, getDelayUntilNextPaymentReminder());
+}
+
 //newly added for sending mail in account.ejs
 
 app.post("/api/send-email/:id", async (req, res) => {
@@ -1457,6 +1787,7 @@ app.post("/api/send-email/:id", async (req, res) => {
 
   try {
     const { id } = req.params;
+    await ensureAccountEmailDecisionsTable();
 
     // Fetch order details
     const orderResult = await pool.query(
@@ -1469,31 +1800,63 @@ app.post("/api/send-email/:id", async (req, res) => {
     }
 
     const { ordered_by, po_number } = orderResult.rows[0];
+    if (!ordered_by) {
+      return res.status(400).json({ error: "Indentor email not found" });
+    }
 
-    // Send email
+    const token = crypto.randomBytes(32).toString("hex");
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    await pool.query(
+      `INSERT INTO account_email_decisions
+        (token_hash, purchase_order_id, ordered_by, po_number, expires_at)
+       VALUES ($1, $2, $3, $4, NOW() + INTERVAL '7 days')`,
+      [tokenHash, id, ordered_by, po_number]
+    );
+
+    // Send email for approval/rejection/hold decision for the payments of the suppliers from the indentor
     const transporte = nodemailer.createTransport({
-      host: "smtp.office365.com",
+      //host: "smtp.office365.com",
+      host: "smtp.gmail.com",
       port: 587,
       secure: false, // STARTTLS
       auth: {
-        user: "No-reply@kietsindia.com",
-        pass: process.env.NO_PASSWORD,
+        //user: "No-reply@kietsindia.com",
+        //pass: process.env.NO_PASSWORD,
+        user: "la4400512@gmail.com",
+        pass: "zsfs dvwg peso xokp",
       },
       tls: {
         rejectUnauthorized: false,
       },
     });
 
+   // const BASE_URL = (process.env.BASE_URL || process.env.APP_BASE_URL || "https://kietprocure.com").replace(/\/$/, "");
+   const BASE_URL = "http://65.2.80.144:3000";
+    const approveUrl = `${BASE_URL}/api/email-decision/${token}/approve`;
+    const rejectUrl = `${BASE_URL}/api/email-decision/${token}/reject`;
+    const holdUrl = `${BASE_URL}/api/email-decision/${token}/hold`;
+    const decisionButtons = [
+      { url: approveUrl, label: "Approve", color: "#15803d" },
+      { url: rejectUrl, label: "Reject", color: "#b91c1c" },
+      { url: holdUrl, label: "Hold", color: "#a16207" },
+    ].map(({ url, label, color }) =>
+      `<a href="${url}" ` +
+      `style="display:inline-block;margin:8px 6px;padding:12px 22px;background:${color};` +
+      `color:#fff;text-decoration:none;border-radius:4px;font-weight:bold">${label}</a>`
+    ).join("");
     const mailSubject = "Payment Notification - KIET Technologies";
     const mailBody = `
-      <p>Hello ${ordered_by},</p>
-      <p>Your payment for PO ${po_number} has been processing,Could you Please send Confirmation email to accounts@kietsindia.com.</p>
+      <p>Hello ${escapeEmailHtml(ordered_by)},</p>
+      <p>Please select a status for purchase order ${escapeEmailHtml(po_number || id)}:</p>
+      <p>${decisionButtons}</p>
+      <p>Your selection will be sent to accounts@kietsindia.com. This link expires in 7 days.</p>
       <p>Thank you,<br>The KIET Technologies Team</p>
     `;
 
     await transporte.sendMail({
       to: ordered_by,
-      from: "No-reply@kietsindia.com",
+      //from: "No-reply@kietsindia.com",
+      from: "la4400512@gmail.com", 
       subject: mailSubject,
       html: mailBody,
     });
@@ -1502,6 +1865,71 @@ app.post("/api/send-email/:id", async (req, res) => {
   } catch (error) {
     console.error("Error sending email:", error);
     res.status(500).json({ error: "Failed to send email" });
+  }
+});
+
+console.log("registering email decision route");
+app.get("/api/email-decision/:token/:decision", async (req, res) => {
+  const { token, decision } = req.params;
+  const validDecisions = ["approve", "reject", "hold"];
+  let tokenHash;
+  if (!/^[a-f0-9]{64}$/i.test(token) || !validDecisions.includes(decision)) {
+    return res.status(400).send("Invalid decision link.");
+  }
+
+  try {
+    await ensureAccountEmailDecisionsTable();
+    tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    const result = await pool.query(
+      `UPDATE account_email_decisions
+       SET used_at = NOW(), decision = $2
+       WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW()
+       RETURNING ordered_by, po_number, purchase_order_id`,
+      [tokenHash, decision]
+    );
+    if (result.rows.length === 0) {
+      return res.status(410).send("This decision link has expired or has already been used.");
+    }
+
+    //changed the user name and password for sending mail from office365 to gmail
+    //need to change while pushing code to github as the password is in plain text
+
+
+
+    const { ordered_by, po_number, purchase_order_id } = result.rows[0];
+    const transporte = nodemailer.createTransport({
+      //host: "smtp.office365.com",
+      host: "smtp.gmail.com",
+      port: 587,
+      secure: false,
+      auth: {
+        //user: "No-reply@kietsindia.com",
+        //pass: process.env.NO_PASSWORD,
+        //user: "la4400512@gmail.com",
+        pass: "zsfs dvwg peso xokp",
+      },
+      tls: { rejectUnauthorized: false },
+    });
+    const formattedDecision = decision.charAt(0).toUpperCase() + decision.slice(1);
+    await transporte.sendMail({
+      from: "No-reply@kietsindia.com",
+      to: "accounts@kietsindia.com",
+      subject: `PO ${po_number || purchase_order_id}: ${formattedDecision} by indentor`,
+      text: `The indentor ${ordered_by} selected ${formattedDecision} for purchase order ${po_number || purchase_order_id}.`,
+      html: `<p>The indentor <strong>${escapeEmailHtml(ordered_by)}</strong> selected <strong>${formattedDecision}</strong> ` +
+        `for purchase order <strong>${escapeEmailHtml(po_number || purchase_order_id)}</strong>.</p>`,
+    });
+
+    res.send(`Your response (${formattedDecision}) has been sent to Accounts.`);
+  } catch (error) {
+    if (tokenHash) {
+      await pool.query(
+        "UPDATE account_email_decisions SET used_at = NULL, decision = NULL WHERE token_hash = $1",
+        [tokenHash]
+      ).catch((resetError) => console.error("Could not restore decision link:", resetError));
+    }
+    console.error("Error processing indentor decision:", error);
+    res.status(500).send("Could not send your response to Accounts. Please contact them directly.");
   }
 });
 
@@ -1955,101 +2383,245 @@ KIET TECHNOLOGIES PVT LTD,
   }
 });
 
-// Mark as Received (Supports Partial Receipts)
+// Mark as Receiving (start receiving — sets status to 'receiving')
 app.put("/api/orders/:id/receive", async (req, res) => {
   const { id } = req.params;
-  const { items } = req.body;
-  const client = await pool.connect();
+  const { rows } = await pool.query(
+    "UPDATE purchase_orders SET status='receiving' WHERE id=$1 AND status='sent' RETURNING id, supplier_name",
+    [id]
+  );
+  if (!rows.length) {
+    // If already receiving or received, just return success
+    const existing = await pool.query("SELECT id, supplier_name FROM purchase_orders WHERE id=$1", [id]);
+    if (!existing.rows.length) return res.status(404).json({ error: "Order not found" });
+    return res.json({ success: true, order: existing.rows[0] });
+  }
+  res.json({ success: true, order: rows[0] });
+});
 
+// ── Security: Orders summary (received & pending qty per order) ─────────────────
+app.get("/api/security/orders-summary", async (req, res) => {
   try {
-    await client.query("BEGIN");
-
-    // 1. Update received quantities for items
-    if (items && Array.isArray(items)) {
-      console.log(`PO ${id} receiving items:`, items);
-      for (const item of items) {
-        await client.query(
-          "UPDATE purchase_order_items SET received_quantity = COALESCE(received_quantity, 0) + $1 WHERE id = $2",
-          [item.receivedQty, item.itemId]
-        );
-      }
-    }
-
-    // 2. Check if the entire order is now complete
-    const { rows: itemRows } = await client.query(
-      "SELECT quantity, COALESCE(received_quantity, 0) as received_quantity FROM purchase_order_items WHERE purchase_order_id = $1",
-      [id]
-    );
-
-    let isComplete = itemRows.length > 0;
-    for (const item of itemRows) {
-      const qty = parseFloat(item.quantity) || 0;
-      const rec = parseFloat(item.received_quantity) || 0;
-      const itemFinished = rec >= qty;
-      console.log(`  - Item ${item.id}: Qty=${qty}, Received=${rec} -> Finished=${itemFinished}`);
-      if (!itemFinished) {
-        isComplete = false;
-      }
-    }
-    
-    console.log(`PO ${id} Final Result: isComplete=${isComplete}`);
-
-    // 3. Update PO status and get supplier name
-    let supplierName = "";
-    if (isComplete) {
-      const { rows } = await client.query(
-        "UPDATE purchase_orders SET status='received' WHERE id=$1 RETURNING supplier_name",
-        [id]
-      );
-      if (rows.length) supplierName = rows[0].supplier_name;
-    } else {
-      const hasSomeReceived = itemRows.some(item => parseFloat(item.received_quantity) > 0);
-      if (hasSomeReceived) {
-        await client.query(
-          "UPDATE purchase_orders SET status='partial' WHERE id=$1",
-          [id]
-        );
-      }
-      
-      const { rows } = await client.query(
-        "SELECT supplier_name FROM purchase_orders WHERE id=$1",
-        [id]
-      );
-      if (rows.length) supplierName = rows[0].supplier_name;
-    }
-
-    if (!supplierName) {
-      await client.query("ROLLBACK");
-      return res.status(404).json({ error: "Order not found" });
-    }
-
-    // 4. Generate gen_number and insert into grn_gen_entries (if not already exists)
-    const { rows: existingGenRows } = await client.query(
-      "SELECT gen_number FROM grn_gen_entries WHERE purchase_order_id = $1",
-      [id]
-    );
-
-    let genNumber;
-    if (existingGenRows.length > 0) {
-      genNumber = existingGenRows[0].gen_number;
-    } else {
-      genNumber = await generateGenNumber();
-      await client.query(
-        `INSERT INTO grn_gen_entries (purchase_order_id, gen_number, grn_number, supplier_name)
-         VALUES ($1, $2, NULL, $3)
-         ON CONFLICT (purchase_order_id) DO UPDATE SET supplier_name = EXCLUDED.supplier_name`,
-        [id, genNumber, supplierName]
-      );
-    }
-
-    await client.query("COMMIT");
-    res.json({ success: true, isComplete, genNumber });
+    const { rows } = await pool.query(`
+      SELECT
+        po.id                                           AS order_id,
+        COALESCE(SUM(poi.quantity), 0)                  AS total_ordered,
+        COALESCE(SUM(grn.received_qty_sum), 0)          AS total_received,
+        GREATEST(COALESCE(SUM(poi.quantity), 0)
+          - COALESCE(SUM(grn.received_qty_sum), 0), 0) AS total_pending
+      FROM purchase_orders po
+      LEFT JOIN purchase_order_items poi
+        ON poi.purchase_order_id = po.id
+      LEFT JOIN (
+        SELECT item_id, purchase_order_id, SUM(received_qty) AS received_qty_sum
+        FROM security_grn_items
+        GROUP BY item_id, purchase_order_id
+      ) grn ON grn.item_id = poi.id AND grn.purchase_order_id = po.id
+      WHERE po.status IN ('sent', 'receiving')
+      GROUP BY po.id
+    `);
+    res.json(rows);
   } catch (err) {
-    await client.query("ROLLBACK");
-    console.error("Error in partial receive:", err);
+    console.error("Error fetching orders summary:", err);
     res.status(500).json({ error: "Internal server error" });
-  } finally {
-    client.release();
+  }
+});
+
+// ── Security: Get PO items with received/pending qty for GRN modal ────────────
+app.get("/api/security/order-items/:orderId", async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const { rows } = await pool.query(`
+      SELECT
+        poi.id,
+        poi.description,
+        poi.part_no,
+        poi.quantity                                        AS ordered_qty,
+        poi.unit,
+        COALESCE(grn.received_qty_sum, 0)                   AS received_qty,
+        GREATEST(poi.quantity - COALESCE(grn.received_qty_sum, 0), 0) AS pending_qty
+      FROM purchase_order_items poi
+      LEFT JOIN (
+        SELECT item_id, SUM(received_qty) AS received_qty_sum
+        FROM security_grn_items
+        WHERE purchase_order_id = $1
+        GROUP BY item_id
+      ) grn ON grn.item_id = poi.id
+      WHERE poi.purchase_order_id = $1
+      ORDER BY poi.id
+    `, [orderId]);
+    res.json(rows);
+  } catch (err) {
+    console.error("Error fetching order items for GRN:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── Security: Revert order back to Pending (sent) ─────────────────────────────
+app.put("/api/security/revert/:orderId", async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const { rows } = await pool.query(
+      "UPDATE purchase_orders SET status='sent' WHERE id=$1 AND status='receiving' RETURNING id, supplier_name",
+      [orderId]
+    );
+    if (!rows.length) return res.status(404).json({ error: "Order not found or not in receiving state" });
+    res.json({ success: true, order: rows[0] });
+  } catch (err) {
+    console.error("Error reverting order:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── Security: Get all GRNs for an order ──────────────────────────────────────
+app.get("/api/security/grns/:orderId", async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const { rows } = await pool.query(
+      `SELECT DISTINCT grn_number, created_at
+       FROM security_grn_items
+       WHERE purchase_order_id = $1
+       ORDER BY created_at DESC`,
+      [orderId]
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error("Error fetching GRNs:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── Security: Get items for a specific GRN ────────────────────────────────────
+app.get("/api/security/grns/:orderId/:grnNumber", async (req, res) => {
+  try {
+    const { orderId, grnNumber } = req.params;
+    const { rows } = await pool.query(
+      `SELECT * FROM security_grn_items
+       WHERE purchase_order_id = $1 AND grn_number = $2
+       ORDER BY id`,
+      [orderId, grnNumber]
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error("Error fetching GRN items:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── Security: Create a new GRN with received items ────────────────────────────
+app.post("/api/security/grns", async (req, res) => {
+  try {
+    const { purchase_order_id, items } = req.body;
+    // items: [{ item_id, description, ordered_qty, received_qty }]
+    if (!purchase_order_id || !Array.isArray(items) || !items.length) {
+      return res.status(400).json({ error: "purchase_order_id and items[] are required" });
+    }
+
+    // Generate a unique GRN number
+    const grn_number = await generateGrnNumber();
+
+    // Insert all items in one go
+    for (const item of items) {
+      await pool.query(
+        `INSERT INTO security_grn_items
+           (purchase_order_id, grn_number, item_id, description, ordered_qty, received_qty)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [purchase_order_id, grn_number, item.item_id || null, item.description, item.ordered_qty || 0, item.received_qty]
+      );
+    }
+
+    // Also upsert into grn_gen_entries so Inventory can see the GRN
+    try {
+      const poRes = await pool.query("SELECT supplier_name FROM purchase_orders WHERE id=$1", [purchase_order_id]);
+      const supplierName = poRes.rows[0]?.supplier_name || '';
+      await pool.query(
+        `INSERT INTO grn_gen_entries (purchase_order_id, grn_number, supplier_name)
+         VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING`,
+        [purchase_order_id, grn_number, supplierName]
+      );
+    } catch (_) { /* non-blocking */ }
+
+    res.json({ success: true, grn_number });
+  } catch (err) {
+    console.error("Error creating GRN:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── Security: Get quantities summary for all orders (total ordered, received, pending) ──
+app.get("/api/security/orders-summary", async (req, res) => {
+  try {
+    const { rows } = await pool.query(`
+      SELECT 
+        po.id as order_id,
+        COALESCE(poi.total_ordered, 0)::int as total_ordered,
+        COALESCE(sgi.total_received, 0)::int as total_received,
+        GREATEST(0, COALESCE(poi.total_ordered, 0) - COALESCE(sgi.total_received, 0))::int as total_pending
+      FROM purchase_orders po
+      LEFT JOIN (
+        SELECT purchase_order_id, SUM(quantity) as total_ordered
+        FROM purchase_order_items
+        GROUP BY purchase_order_id
+      ) poi ON po.id = poi.purchase_order_id
+      LEFT JOIN (
+        SELECT purchase_order_id, SUM(received_qty) as total_received
+        FROM security_grn_items
+        GROUP BY purchase_order_id
+      ) sgi ON po.id = sgi.purchase_order_id
+      WHERE po.status IN ('sent', 'receiving')
+    `);
+    res.json(rows);
+  } catch (err) {
+    console.error("Error fetching security orders summary:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── Security: Get items with received & pending quantities for an order ─────
+app.get("/api/security/order-items/:orderId", async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const { rows } = await pool.query(`
+      SELECT 
+        poi.id,
+        poi.purchase_order_id,
+        poi.part_no,
+        poi.description,
+        poi.unit,
+        poi.quantity as ordered_qty,
+        COALESCE(sgi.total_received, 0)::int as received_qty,
+        GREATEST(0, poi.quantity - COALESCE(sgi.total_received, 0))::int as pending_qty
+      FROM purchase_order_items poi
+      LEFT JOIN (
+        SELECT item_id, SUM(received_qty) as total_received
+        FROM security_grn_items
+        WHERE purchase_order_id = $1
+        GROUP BY item_id
+      ) sgi ON poi.id = sgi.item_id
+      WHERE poi.purchase_order_id = $1
+      ORDER BY poi.id
+    `, [orderId]);
+    res.json(rows);
+  } catch (err) {
+    console.error("Error fetching order items summary:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── Security: Complete receiving (mark order 'received') ──────────────────────
+app.put("/api/security/complete/:orderId", async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const { rows } = await pool.query(
+      "UPDATE purchase_orders SET status='received' WHERE id=$1 RETURNING id, supplier_name",
+      [orderId]
+    );
+    if (!rows.length) return res.status(404).json({ error: "Order not found" });
+    res.json({ success: true, order: rows[0] });
+  } catch (err) {
+    console.error("Error completing order:", err);
+    res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -5204,14 +5776,14 @@ console.log("Total KIET Cost:", totalKietCost);
       const mailOptions = {
         from: "No-reply@kietsindia.com",
         to:"chandrashekaraiah.r@kietsindia.com", // MD email
-        subject: `VK Quotation Approval Required: ${quotationNumber}`,
+        subject: `VK Quotation Approval Required: ${quotationNumberValue}`,
         text: `
 Hello MD,
 
 A new VK quotation has been submitted and requires your approval.
 
 📋 VK Quotation Details:
-- Quotation Number: ${quotationNumber}
+- Quotation Number: ${quotationNumberValue}
 - Type: VK
 - Client: ${clientName}
 - Submitted by: ${req.session.user ? req.session.user.email : "Unknown"}
@@ -5244,7 +5816,7 @@ KIET TECHNOLOGIES PVT LTD
       res.json({
         success: true,
         message: "VK quotation approval request sent successfully",
-        quotationNumber: quotationNumber,
+        quotationNumber: quotationNumberValue,
         quotationId: quotationId,
       });
     } catch (error) {
@@ -8127,7 +8699,7 @@ app.put("/api/assign_to", async (req, res) => {
         assigned_on = CURRENT_TIMESTAMP,
         budget= $2,
         target_date=$3,
-        remaining_cost=$4
+        remaining_budget=$4
       WHERE id = $5
       RETURNING *
     `;
@@ -8163,13 +8735,13 @@ app.get("/api/know_budget/:project_code", async (req, res) => {
     const project_code = req.params.project_code;
     console.log("Project code received:", project_code);
     const result = await pool.query(
-      `SELECT remaining_cost FROM project_info WHERE project_code = $1 ORDER BY id DESC LIMIT 1`,
+      `SELECT remaining_budget FROM project_info WHERE project_code = $1 ORDER BY id DESC LIMIT 1`,
       [project_code]
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Project not found" });
     }
-    const budget = result.rows[0].remaining_cost;
+    const budget = result.rows[0].remaining_budget;
     res.json({ budget });
   } catch (error) {
     console.error("Error fetching budget:", error);
@@ -8418,7 +8990,8 @@ app.get("/assigned-projects/:userId", async (req, res) => {
         remaining_budget,
         quantity,
         documents,
-        remaining_cost
+        remaining_cost,
+        remaining_budget
 
 
        FROM project_info
@@ -8730,28 +9303,102 @@ app.get('/view-project/:id', async (req, res) => {
 
 
 app.get('/approve-project/:id', async (req, res) => {
-  try {
-    const { project_code,supplier_name } = req.params;
+  if (!req.session.user) {
+    return res.status(401).send("Not authenticated");
+  }
 
-    await pool.query(
-      `
-      UPDATE purchase_orders
-      SET assign_status = 'verified'
-      WHERE project_code_number = $1 and assign_status='submitted' and supplier_name=$2
-      `,
-      [project_code,supplier_name]
+  const { id } = req.params;
+  const transporter = nodemailer.createTransport({
+    host: "smtp.office365.com",
+    port: 587,
+    secure: false,
+    auth: {
+      user: "No-reply@kietsindia.com",
+      pass: process.env.NO_PASSWORD,
+    },
+    tls: { rejectUnauthorized: false },
+  });
+
+  let project_code;
+
+  try {
+    await pool.query("BEGIN");
+
+    const itemsResult = await pool.query(
+      `SELECT * FROM purchase_orders WHERE id = $1 FOR UPDATE`,
+      [id]
     );
 
-    res.send(`
-      <h2 style="color:green;">✅ Project Approved Successfully</h2>
-      <p>Project ID: <b>${id}</b></p>
-      <p>You may now close this window.</p>
-    `);
+    if (!itemsResult.rows.length) {
+      await pool.query("ROLLBACK");
+      return res.status(404).send("Purchase order not found");
+    }
+
+    const po = itemsResult.rows[0];
+
+    if (po.assign_status === 'verified') {
+      await pool.query("ROLLBACK");
+      return res.status(409).send("This order has already been approved");
+    }
+
+    project_code = po.project_code_number;
+    const raised_amt = Number(po.total_amount);
+    const raised_amount = raised_amt - raised_amt * 0.18;
+
+    const projectResult = await pool.query(
+      `SELECT remaining_budget FROM project_info WHERE project_code = $1 FOR UPDATE`,
+      [project_code]
+    );
+
+    if (!projectResult.rows.length) {
+      await pool.query("ROLLBACK");
+      return res.status(404).send("Project not found");
+    }
+
+    const updatedRemainingBudget = Number(projectResult.rows[0].remaining_budget) - raised_amount;
+
+    await pool.query(
+      `UPDATE purchase_orders SET assign_status = 'verified' WHERE id = $1`,
+      [id]
+    );
+
+    await pool.query(
+      `UPDATE project_info SET remaining_budget = $1 WHERE project_code = $2`,
+      [updatedRemainingBudget, project_code]
+    );
+
+    await pool.query("COMMIT");
 
   } catch (err) {
     console.error(err);
-    res.status(500).send("Approval failed");
+    await pool.query("ROLLBACK").catch(() => {});
+    return res.status(500).send("Approval failed");
   }
+
+  try {
+    const mailSubject = "New Order Approve Request - Action Required";
+    const mailBody = `
+      <p>Hello Purchase Team,</p>
+      <p>We received a request to approve a purchase order for project ${project_code}.</p>
+      <p>Please review and approve the purchase order at your earliest convenience.</p>
+      <p>Thank you,<br>The KIET Technologies Team</p>
+    `;
+
+    await transporter.sendMail({
+      from: '"KIET Technologies" <no-reply@kietsindia.com>',
+      to: 'purchase@kietsindia.com',
+      subject: mailSubject,
+      html: mailBody,
+    });
+  } catch (mailErr) {
+    console.error("Approval succeeded but email failed:", mailErr);
+  }
+
+  return res.send(`
+    <h2 style="color:green;">✅ Project Approved Successfully</h2>
+    <p>Project ID: <b>${id}</b></p>
+    <p>You may now close this window.</p>
+  `);
 });
 
 
@@ -9583,7 +10230,6 @@ app.delete("/api/materials/:id", async (req, res) => {
 app.put("/api/reassign-budget/:project_code", async (req, res) => {
   const { project_code } = req.params;
   const { new_budget } = req.body;
-
   console.log("Reassigning budget for project:", project_code, "New budget:", new_budget);
 
   try {
@@ -9592,9 +10238,9 @@ app.put("/api/reassign-budget/:project_code", async (req, res) => {
       return res.status(400).json({ message: "Invalid budget value" });
     }
 
-    // ✅ Step 1: Get existing budget
+    // ✅ Step 1: Get existing values
     const result = await pool.query(
-      `SELECT budget FROM project_info WHERE id = $1`,
+      `SELECT budget, remaining_cost, remaining_budget FROM project_info WHERE id = $1`,
       [project_code]
     );
 
@@ -9602,22 +10248,24 @@ app.put("/api/reassign-budget/:project_code", async (req, res) => {
       return res.status(404).json({ message: "Project not found" });
     }
 
-    const old_budget = result.rows[0].budget || 0;
-    const old_remaining_cost = result.rows[0].remaining_cost || 0;
+    const old_budget = Number(result.rows[0].budget) || 0;
+    const old_remaining_cost = Number(result.rows[0].remaining_cost) || 0;
+    const old_remaining_budget = Number(result.rows[0].remaining_budget) || 0;
 
-    // ✅ Step 2: Calculate new budget
-    const updated_budget = Number(old_budget) + Number(new_budget);
-    const updated_remaining_cost = Number(old_remaining_cost) + Number(new_budget);
+    // ✅ Step 2: Calculate new values independently
+    const updated_budget = old_budget + Number(new_budget);
+    const updated_remaining_cost = old_remaining_cost + Number(new_budget);
+    const updated_remaining_budget = old_remaining_budget + Number(new_budget);
 
-    // ✅ Step 3: Update budget + remaining_cost
+    // ✅ Step 3: Update all three columns correctly
     const updateResult = await pool.query(
       `UPDATE project_info
        SET budget = $1,
-           remaining_cost = $3,
+           remaining_cost = $2,
            remaining_budget = $3
-       WHERE id = $2
-       RETURNING id, budget, remaining_cost`,
-      [updated_budget, project_code,updated_remaining_cost]
+       WHERE id = $4
+       RETURNING id, budget, remaining_cost, remaining_budget`,
+      [updated_budget, updated_remaining_budget, updated_remaining_budget, project_code]
     );
 
     return res.json({
@@ -10024,7 +10672,8 @@ app.patch('/api/quotation-flags/:id', async (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 
+schedulePaymentReminderEmail();
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 Server running on port ${PORT}`);
 });
-
